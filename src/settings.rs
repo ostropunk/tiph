@@ -5,21 +5,22 @@ use std::path::Path;
 /// The settings in the file; none if there is no file yet.
 pub fn read(file: &Path) -> Result<toml::Table, String> {
     match std::fs::read_to_string(file) {
-        Ok(s) => s.parse().map_err(|e: toml::de::Error| e.to_string()),
+        Ok(text) => text.parse().map_err(|e: toml::de::Error| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),
         Err(e) => Err(e.to_string()),
     }
 }
 
-/// Changes settings, and leaves the others in the file. One that can't be read (a mistake typed in it,
-/// say) is left as it is: writing it anew would lose all that's in it.
+/// Lets `edit` change some settings, and saves them with the others in the file. If the file can't be read,
+/// perhaps because of a typing mistake in it, this gives an error and leaves the file alone: writing it anew
+/// would lose everything in it.
 pub fn change(file: &Path, edit: impl FnOnce(&mut toml::Table)) -> Result<(), String> {
-    let mut t = read(file)?;
-    edit(&mut t);
-    if let Some(dir) = file.parent() {
-        crate::fsx::make_folder(dir).map_err(|e| e.to_string())?;
+    let mut settings = read(file)?;
+    edit(&mut settings);
+    if let Some(folder) = file.parent() {
+        crate::fsx::make_folder(folder).map_err(|e| e.to_string())?;
     }
-    crate::fsx::write_atomic(file, t.to_string().as_bytes()).map_err(|e| e.to_string())
+    crate::fsx::write_atomic(file, settings.to_string().as_bytes()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -28,25 +29,26 @@ mod tests {
 
     #[test]
     fn a_mistake_in_the_file_costs_nothing() {
-        let d = crate::testing::TempDir::new("settings");
-        let (file, target) = (d.path().join("config/settings.toml"), d.path().join("mine.toml"));
-        let set = |t: &mut toml::Table| drop(t.insert("tab".into(), "all".into()));
-        change(&file, set).unwrap();
+        let temp_dir = crate::testing::TempDir::new("settings");
+        let (file, linked_file) =
+            (temp_dir.path().join("config/settings.toml"), temp_dir.path().join("mine.toml"));
+        let edit = |settings: &mut toml::Table| drop(settings.insert("tab".into(), "all".into()));
+        change(&file, edit).unwrap();
         assert_eq!(read(&file).unwrap().len(), 1);
-        let typed = "language = \"sv\"\nshare-command = [\"a\"\n";
-        std::fs::write(&file, typed).unwrap();
-        assert!(change(&file, set).is_err());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), typed);
-        // A link, to the user's dotfiles say, stays one.
-        std::fs::write(&target, "language = \"sv\"\n").unwrap();
+        let broken_text = "language = \"sv\"\nshare-command = [\"a\"\n";
+        std::fs::write(&file, broken_text).unwrap();
+        assert!(change(&file, edit).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken_text);
+        // If the file is a link, for example into the user's dotfiles, it stays a link.
+        std::fs::write(&linked_file, "language = \"sv\"\n").unwrap();
         std::fs::remove_file(&file).unwrap();
-        std::os::unix::fs::symlink(&target, &file).unwrap();
-        change(&file, set).unwrap();
+        std::os::unix::fs::symlink(&linked_file, &file).unwrap();
+        change(&file, edit).unwrap();
         assert!(file.is_symlink());
-        assert_eq!(read(&target).unwrap().len(), 2);
-        // Its target gone (a disk that isn't there): the link is left as it is.
-        std::fs::remove_file(&target).unwrap();
-        assert!(change(&file, set).is_err());
-        assert!(file.is_symlink() && !target.exists());
+        assert_eq!(read(&linked_file).unwrap().len(), 2);
+        // If the file that the link leads to is gone (its disk is unplugged), the link is left as it is.
+        std::fs::remove_file(&linked_file).unwrap();
+        assert!(change(&file, edit).is_err());
+        assert!(file.is_symlink() && !linked_file.exists());
     }
 }

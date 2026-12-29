@@ -1,157 +1,157 @@
-//! Checks of a program's texts against its code: every text asked for is there, none is left over, no words
-//! are written in the code, and each language has what English has.
+//! Checks a program's texts against its code: every text that the code asks for is in English, no text is
+//! unused, and the code has no words for the user in it. The other languages may have only keys that English
+//! has, with the same `{name}`s and all number forms. (A text that is missing in one of them is no fault: it
+//! is shown in English.)
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
+use super::source_files;
 use crate::App;
-use crate::lang::{BUILT_IN, Text, Texts, built_in, form, parse};
+use crate::lang::{BUILT_IN, Text, Texts, built_in, number_form, parse};
 
-/// What to check. A test of the program's runs it.
+/// What to check. The program has a test that fills this in and calls [`run`](Checks::run).
 pub struct Checks<'a> {
     pub app: &'static App,
-    /// The folders with its code. (Files named `lang.rs` and `lang_tests.rs` aren't looked into: they have
-    /// examples.)
-    pub code: &'a [&'a str],
-    /// How the keys start that are put together in the code: each such text counts as used.
-    pub keys_made: &'a [&'a str],
+    /// The folders with its code. (Files called `lang.rs` and `lang_tests.rs` are
+    /// skipped, because the texts in them are examples.)
+    pub code_folders: &'a [&'a str],
+    /// Some keys are put together in the code, such as `format!("month.{n}")`. This has how they start,
+    /// "month.": all texts whose keys start so count as used.
+    pub key_starts: &'a [&'a str],
     /// Keys that the code asks for in another way than `t!("…")`: from a table, say.
     pub other_keys: Vec<String>,
 }
 
 impl Checks<'_> {
-    /// Fails with all that is wrong.
+    /// Panics with a list of all mistakes, if there are any.
     pub fn run(&self) {
-        let wrong = self.wrong();
-        assert!(wrong.is_empty(), "{wrong:#?}");
+        let mistakes = self.find_mistakes();
+        assert!(mistakes.is_empty(), "{mistakes:#?}");
     }
 
-    fn wrong(&self) -> Vec<String> {
-        // English as it is shown: those here too, which the program may ask for.
+    fn find_mistakes(&self) -> Vec<String> {
+        // The program's English texts and this library's: the program may ask for those too.
         let english = built_in(self.app, "en");
-        let mut wrong = vec![];
+        let mut mistakes = vec![];
         let mut used = HashSet::new();
-        for (file, code) in self.source() {
-            wrong.extend(
-                words_in(&code, self.app.name).iter().map(|w| format!("{file}: words in the code: {w}")),
+        for (file, source) in without_examples(source_files(self.code_folders)) {
+            mistakes.extend(
+                words_in(&source, self.app.name)
+                    .iter()
+                    .map(|words| format!("{file}: words in the code: {words}")),
             );
-            for key in keys_in(&code) {
+            for key in keys_in(&source) {
                 if !english.contains_key(&key) {
-                    wrong.push(format!("{file}: {key} isn't in English"));
+                    mistakes.push(format!("{file}: {key} isn't in English"));
                 }
                 used.insert(key);
             }
         }
         for key in &self.other_keys {
             if !english.contains_key(key) {
-                wrong.push(format!("{key} isn't in English"));
+                mistakes.push(format!("{key} isn't in English"));
             }
             used.insert(key.clone());
         }
         for (code, file) in self.app.languages {
-            // (A broken one would leave only the English.)
+            // (Without this check a file that can't be read would go unnoticed: all texts would just be in
+            // English.)
             if let Err(e) = file.parse::<toml::Table>() {
-                wrong.push(format!("{code}.toml doesn't read: {e}"));
+                mistakes.push(format!("{code}.toml doesn't read: {e}"));
             }
             let texts = parse(file);
             if *code == "en" {
-                // (A text of this library, in the program's words.)
+                // (The program may have its own words for a text of this library. Its code doesn't ask for
+                // that text, but the library does.)
                 if *file != BUILT_IN[0].1 {
                     used.extend(parse(BUILT_IN[0].1).into_keys());
                 }
-                let is_used =
-                    |k: &String| used.contains(k) || self.keys_made.iter().any(|m| k.starts_with(m));
-                let left_over = texts.keys().filter(|k| !is_used(k));
-                wrong.extend(left_over.map(|k| format!("en: nothing asks for {k}")));
+                let is_used = |key: &String| {
+                    used.contains(key) || self.key_starts.iter().any(|start| key.starts_with(start))
+                };
+                let left_over = texts.keys().filter(|key| !is_used(key));
+                mistakes.extend(left_over.map(|key| format!("en: nothing asks for {key}")));
             } else {
-                wrong.extend(differences(code, &texts, &english));
+                mistakes.extend(differences(code, &texts, &english));
             }
         }
-        wrong.sort();
-        wrong
-    }
-
-    /// The source files: their paths and text.
-    fn source(&self) -> Vec<(String, String)> {
-        let mut out = vec![];
-        let mut dirs: Vec<PathBuf> = self.code.iter().map(Into::into).collect();
-        while let Some(dir) = dirs.pop() {
-            for entry in
-                std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten()
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|x| x == "rs")
-                    && !path.ends_with("lang.rs")
-                    && !path.ends_with("lang_tests.rs")
-                    && !path.ends_with("testing/texts.rs")
-                {
-                    out.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
-                }
-            }
-        }
-        out
+        mistakes.sort();
+        mistakes
     }
 }
 
-/// What a language has that English hasn't, or in another way: a key, a `{name}`, a number form.
+/// Leaves out the files whose texts are examples.
+fn without_examples(mut files: Vec<(String, String)>) -> Vec<(String, String)> {
+    let example_files = ["/lang.rs", "/lang_tests.rs", "/testing/texts.rs", "/testing/names.rs"];
+    files.retain(|(file, _)| !example_files.iter().any(|ending| file.ends_with(ending)));
+    files
+}
+
+/// The mistakes in a language's texts compared with the English: keys that English doesn't have, other
+/// `{name}`s, and missing number forms.
 fn differences(code: &str, texts: &Texts, english: &Texts) -> Vec<String> {
-    let mut wrong = vec![];
+    let mut mistakes = vec![];
     for (key, text) in texts {
-        let Some(e) = english.get(key) else {
-            wrong.push(format!("{code}: {key} isn't in English"));
+        let Some(english_text) = english.get(key) else {
+            mistakes.push(format!("{code}: {key} isn't in English"));
             continue;
         };
-        if marks(text) != marks(e) {
-            wrong.push(format!("{code}: {key} fills other names"));
+        if placeholders(text) != placeholders(english_text) {
+            mistakes.push(format!("{code}: {key} fills other names"));
         }
-        if let (Text::Forms(forms), Text::Forms(_)) = (text, e) {
-            let lacks = |n| !forms.contains_key(form(code, n)) && !forms.contains_key("other");
-            if let Some(n) = [0, 1, 2, 5, 22].into_iter().find(|n| lacks(*n)) {
-                wrong.push(format!("{code}: {key} lacks {}", form(code, n)));
+        if let (Text::Forms(forms), Text::Forms(_)) = (text, english_text) {
+            let lacks =
+                |number| !forms.contains_key(number_form(code, number)) && !forms.contains_key("other");
+            if let Some(number) = [0, 1, 2, 5, 22].into_iter().find(|n| lacks(*n)) {
+                mistakes.push(format!("{code}: {key} lacks {}", number_form(code, number)));
             }
         }
     }
-    wrong
+    mistakes
 }
 
 /// The `{name}`s in a text.
-fn marks(t: &Text) -> Vec<String> {
-    let all = match t {
-        Text::One(s) => vec![s.clone()],
-        Text::Forms(f) => f.values().cloned().collect(),
+fn placeholders(text: &Text) -> Vec<String> {
+    let texts = match text {
+        Text::Plain(text) => vec![text.clone()],
+        Text::Forms(forms) => forms.values().cloned().collect(),
     };
-    let mut out: Vec<String> = all
+    let mut names: Vec<String> = texts
         .iter()
-        .flat_map(|s| s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(m, _)| m.to_string())))
+        .flat_map(|text| {
+            text.split('{')
+                .skip(1)
+                .filter_map(|after_brace| after_brace.split_once('}').map(|(name, _)| name.to_string()))
+        })
         .collect();
-    out.sort();
-    out.dedup();
-    out
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Every key that a piece of code asks for: `t!("…"`, `tn!("…"`.
-fn keys_in(code: &str) -> Vec<String> {
-    let mut out = vec![];
-    for open in ["t!(", "tn!("] {
-        for (i, _) in code.match_indices(open) {
-            // Not format!( or print!(: the macro's own name.
-            if code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+fn keys_in(source: &str) -> Vec<String> {
+    let mut keys = vec![];
+    for macro_start in ["t!(", "tn!("] {
+        for (i, _) in source.match_indices(macro_start) {
+            // (The macro's name must be all of the word: `assert!(` ends with `t!(` too.)
+            if source[..i].ends_with(|character: char| character.is_alphanumeric() || character == '_') {
                 continue;
             }
-            let given = code[i + open.len()..].trim_start().strip_prefix('"');
-            out.extend(given.and_then(|g| g.split_once('"')).map(|(key, _)| key.to_string()));
+            let argument = source[i + macro_start.len()..].trim_start().strip_prefix('"');
+            keys.extend(argument.and_then(|quoted| quoted.split_once('"')).map(|(key, _)| key.to_string()));
         }
     }
-    out
+    keys
 }
 
-/// The texts that a piece of code gives a widget, a dialog or a screen reader as they are, not
-/// from the language files; also on the line after the call.
-fn words_in(code: &str, program: &str) -> Vec<String> {
-    // Each also as `set_…`; `append` and `new` only with a label (`Some("…")`).
-    let takes_text = [
+/// The words for the user that are written in a piece of code, instead of in the language files: texts in
+/// quotes that are given to a widget, a dialog or a screen reader. The text may be on the line after the
+/// call.
+fn words_in(source: &str, program: &str) -> Vec<String> {
+    // The calls that take a text for the user. `set_title` counts as `title`, and so on. For `append…` and
+    // `new` only a text in `Some("…")` counts: that is a label.
+    let text_calls = [
         "title",
         "subtitle",
         "label",
@@ -180,25 +180,27 @@ fn words_in(code: &str, program: &str) -> Vec<String> {
         "append_section",
         "new",
     ];
-    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let is_name_character = |character: char| character.is_alphanumeric() || character == '_';
     let mut found = vec![];
-    for (i, _) in code.match_indices('(') {
-        let before = &code[..i];
-        let name = &before[before.trim_end_matches(is_name).len()..];
+    for (i, _) in source.match_indices('(') {
+        let before = &source[..i];
+        let name = &before[before.trim_end_matches(is_name_character).len()..];
         let name = name.strip_prefix("set_").unwrap_or(name);
-        if !takes_text.contains(&name) {
+        if !text_calls.contains(&name) {
             continue;
         }
-        let mut given = code[i + 1..].trim_start();
-        let is_optional = given.starts_with("Some(");
-        given = given.strip_prefix("Some(").unwrap_or(given).trim_start();
-        given = given.trim_start_matches('&').trim_start();
-        given = given.strip_prefix("format!(").unwrap_or(given).trim_start();
+        let mut argument = source[i + 1..].trim_start();
+        let is_optional = argument.starts_with("Some(");
+        argument = argument.strip_prefix("Some(").unwrap_or(argument).trim_start();
+        argument = argument.trim_start_matches('&').trim_start();
+        argument = argument.strip_prefix("format!(").unwrap_or(argument).trim_start();
         if (name.starts_with("append") || name == "new") && !is_optional {
             continue;
         }
-        let Some(text) = given.strip_prefix('"').and_then(|g| g.split('"').next()) else { continue };
-        // An action's ("next") or a setting's own name ("export-folder") isn't read by anybody.
+        let Some(text) = argument.strip_prefix('"').and_then(|quoted| quoted.split('"').next()) else {
+            continue;
+        };
+        // The name of an action ("next") or a setting ("export-folder") isn't shown to the user.
         let is_id = !text.contains(' ')
             && !text.starts_with(char::is_uppercase)
             && (name == "new" || text.contains('-'));
@@ -216,11 +218,11 @@ mod tests {
     /// Each kind of mistake is found.
     #[test]
     fn mistakes_are_found() {
-        let d = crate::testing::TempDir::new("texts");
-        std::fs::create_dir(d.path().join("sub")).unwrap();
-        let code =
+        let temp_dir = crate::testing::TempDir::new("texts");
+        std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
+        let source =
             r#"f(t!("a.used"), tn!( "a.many", 2), t!("a.no_such"), format!("x")); x.set_title("Hello");"#;
-        std::fs::write(d.path().join("sub/x.rs"), code).unwrap();
+        std::fs::write(temp_dir.path().join("sub/x.rs"), source).unwrap();
         static BROKEN: App = App {
             command: "x",
             name: "X",
@@ -237,11 +239,11 @@ mod tests {
         };
         let checks = Checks {
             app: &BROKEN,
-            code: &[d.path().to_str().unwrap()],
-            keys_made: &["a.made_"],
+            code_folders: &[temp_dir.path().to_str().unwrap()],
+            key_starts: &["a.made_"],
             other_keys: vec!["a.in_a_table".into()],
         };
-        let wrong = checks.wrong().join("\n");
+        let mistakes = checks.find_mistakes().join("\n");
         for expected in [
             "words in the code: Hello",
             "x.rs: a.no_such isn't in English",
@@ -252,14 +254,14 @@ mod tests {
             "pl: a.many lacks",
             "sv.toml doesn't read",
         ] {
-            assert_eq!(wrong.matches(expected).count(), 1, "{expected}: {wrong}");
+            assert_eq!(mistakes.matches(expected).count(), 1, "{expected}: {mistakes}");
         }
-        assert_eq!(checks.wrong().len(), 8, "{wrong}");
+        assert_eq!(checks.find_mistakes().len(), 8, "{mistakes}");
     }
 
     #[test]
     fn words_are_found_wherever_they_are_given() {
-        let code = r#"
+        let source = r#"
         menu.append(Some("Open"), Some("win.open"));
             page.set_title("No pictures");
             dialog.set_heading(Some("Rename"));
@@ -279,6 +281,6 @@ mod tests {
         "#;
         let expected =
             ["Open", "No pictures", "Rename", "Add a folder", "Close", "Size", "Tags", "Saved {n}"];
-        assert_eq!(words_in(code, "Tiph"), expected);
+        assert_eq!(words_in(source, "Tiph"), expected);
     }
 }

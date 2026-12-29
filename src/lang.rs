@@ -1,163 +1,192 @@
 //! Every text that a program shows, by key, in the chosen language: `t!("viewer.next")`,
 //! `t!("files.renamed", name = new)`, `tn!("count.pictures", n)`. The texts are in the program's language files
-//! ([`App::languages`]; its English one has every key), over those here in `languages/`. A file of the
-//! user's own, `~/.local/share/<command>/languages/<code>.toml`, goes over both, or adds a language. Which
-//! language: the one chosen in the program, else the system's (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`,
-//! `LANG`), else English. A key missing in the language shows the English; missing there too, the key itself
-//! (and the log says so). The decimal mark follows the system's locale (`LC_NUMERIC`); the files' is the
-//! fallback.
+//! ([`App::languages`]); the texts of this library itself are here in `languages/`. The user can have a file
+//! too, `~/.local/share/<command>/languages/<code>.toml`, to change texts or to add a language. If several
+//! files have the same key, the user's file counts first, then the program's.
 //!
-//! The macros `t!` and `tn!` are a program's own: they call its `text`, which calls [`start`](crate::start) and
-//! then [`text`]. So its tests have its texts too.
+//! The language is the one chosen in the program, else the system's (the first that is set of `LANGUAGE`,
+//! `LC_ALL`, `LC_MESSAGES` and `LANG`; if it names several, the first that there are texts in), else English. A text that is missing in the language is shown in
+//! English. If English doesn't have it either, the key itself is shown, and the log says so. The decimal mark
+//! is that of the system's locale (`LC_NUMERIC`), or if that has none, the one in the language file.
+//!
+//! Each program defines the macros `t!` and `tn!` itself. They call a function `text` in the program, which
+//! calls [`start`](crate::start) and then [`text`] here. So the program's texts are there in its tests too.
 
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use crate::{App, IS_TEST, app};
 
-/// The languages of the texts here: (code, file).
+/// The texts of this library: for each language its code and what is in the language file. English is first.
 pub(crate) const BUILT_IN: &[(&str, &str)] =
     &[("en", include_str!("../languages/en.toml")), ("sv", include_str!("../languages/sv.toml"))];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Text {
-    One(String),
-    /// A number's forms, by CLDR category: zero, one, two, few, many, other.
+    Plain(String),
+    /// A text that changes with a number, such as "1 file" and "2 files". The keys are the names that
+    /// Unicode's CLDR gives the forms: zero, one, two, few, many, other.
     Forms(HashMap<String, String>),
 }
 
 pub(crate) type Texts = HashMap<String, Text>;
 
-struct Lang {
+struct ChosenLanguage {
     code: String,
-    /// Empty for English: `english` has them.
+    /// Empty if the language is English: then the texts are only in `english`.
     texts: Texts,
     english: Texts,
 }
 
-static LANG: OnceLock<Lang> = OnceLock::new();
+static CHOSEN_LANGUAGE: OnceLock<ChosenLanguage> = OnceLock::new();
 
-fn lang() -> &'static Lang {
-    LANG.get_or_init(|| {
-        let code = chosen();
+fn chosen_language() -> &'static ChosenLanguage {
+    CHOSEN_LANGUAGE.get_or_init(|| {
+        let code = chosen_code();
         let english = load("en");
         let texts = if code == "en" { Texts::new() } else { load(&code) };
-        Lang { code, texts, english }
+        ChosenLanguage { code, texts, english }
     })
 }
 
-/// The language chosen: the setting, else the system's (its first part: sv_SE.UTF-8 is sv).
-fn chosen() -> String {
-    // The tests check English texts, whatever the machine's language.
+/// The code of the language to use: the one chosen in the program, else the system's, else "en".
+fn chosen_code() -> String {
+    // The tests expect English texts, whatever language the computer has.
     if IS_TEST {
         return "en".into();
     }
-    let from_env = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .flat_map(|v| v.split(':').map(str::to_string).collect::<Vec<_>>())
-        .map(|v| short(&v))
-        .find(|v| !v.is_empty());
+    let variables = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"];
+    let wanted_locales = variables.iter().filter_map(|variable| std::env::var(variable).ok());
     (app().language)()
-        .map(|v| short(&v))
-        .filter(|v| !v.is_empty())
-        .or(from_env)
+        .map(|locale| language_code(&locale))
+        .filter(|code| !code.is_empty())
+        .or_else(|| system_code(wanted_locales, has_texts))
         .unwrap_or_else(|| "en".into())
 }
 
-fn short(v: &str) -> String {
-    let c = v.split(['_', '.', '@', '-']).next().unwrap_or_default().to_lowercase();
-    if c == "c" || c == "posix" { "en".into() } else { c }
+/// The first language that there are texts in, of those in the first of `variables` that isn't empty. Such a
+/// variable can name several, with the one the user likes best first: "nb:sv". If there are texts in none of
+/// them, it is the first.
+fn system_code(variables: impl Iterator<Item = String>, has_texts: impl Fn(&str) -> bool) -> Option<String> {
+    let mut code_lists = variables.map(|value| -> Vec<String> {
+        value.split(':').map(language_code).filter(|code| !code.is_empty()).collect()
+    });
+    let codes = code_lists.find(|codes| !codes.is_empty())?;
+    codes.iter().find(|code| has_texts(code)).or(codes.first()).cloned()
 }
 
-/// A language's texts: those here, the program's over them, and the user's own file over both.
+/// Whether the program or the user has a language file for the language.
+fn has_texts(code: &str) -> bool {
+    app().languages.iter().any(|(file_code, _)| *file_code == code) || own_file(code).is_file()
+}
+
+/// Where the user can put their own texts in a language.
+fn own_file(code: &str) -> PathBuf {
+    glib::user_data_dir().join(app().command).join("languages").join(format!("{code}.toml"))
+}
+
+fn language_code(locale: &str) -> String {
+    let code = locale.split(['_', '.', '@', '-']).next().unwrap_or_default().to_lowercase();
+    if code == "c" || code == "posix" { "en".into() } else { code }
+}
+
+/// All texts in a language: the library's, the program's and those in the user's own file. Where several have
+/// the same key, the last of these counts.
 fn load(code: &str) -> Texts {
     let mut texts = built_in(app(), code);
-    let own = glib::user_data_dir().join(app().command).join("languages").join(format!("{code}.toml"));
-    if let Ok(s) = std::fs::read_to_string(&own) {
-        texts.extend(parse(&s));
+    // (Not in tests: they expect the texts that come with the program.)
+    if !IS_TEST && let Ok(file_text) = std::fs::read_to_string(own_file(code)) {
+        texts.extend(parse(&file_text));
     }
     texts
 }
 
-/// A language's texts, without the user's own.
+/// The texts in a language that come with this library and the program, without the user's own file.
 pub(crate) fn built_in(app: &App, code: &str) -> Texts {
-    let files = BUILT_IN.iter().chain(app.languages).filter(|(c, _)| *c == code);
+    let files = BUILT_IN.iter().chain(app.languages).filter(|(file_code, _)| *file_code == code);
     files.flat_map(|(_, file)| parse(file)).collect()
 }
 
-const FORMS: &[&str] = &["zero", "one", "two", "few", "many", "other"];
+const NUMBER_FORMS: &[&str] = &["zero", "one", "two", "few", "many", "other"];
 
-/// A language file: dotted keys (`[viewer]` then `next = "…"` is `viewer.next`); a table of only
-/// number forms is one text. Empty texts are left out (the English shows).
-pub(crate) fn parse(s: &str) -> Texts {
-    let mut out = Texts::new();
-    match s.parse::<toml::Table>() {
-        Ok(t) => walk(&t, "", &mut out),
+/// Reads a language file. `next = "…"` under `[viewer]` gets the key `viewer.next`. A table that has only
+/// number forms is one text. Empty texts are left out, so that the English ones are shown.
+pub(crate) fn parse(file_text: &str) -> Texts {
+    let mut texts = Texts::new();
+    match file_text.parse::<toml::Table>() {
+        Ok(table) => collect_texts(&table, "", &mut texts),
         Err(e) => glib::g_warning!(app().command, "a language file doesn't read: {e}"),
     }
-    out
+    texts
 }
 
-fn walk(t: &toml::Table, prefix: &str, out: &mut Texts) {
-    for (k, v) in t {
-        let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-        match v {
-            toml::Value::String(s) if !s.is_empty() => {
-                out.insert(key, Text::One(s.clone()));
+fn collect_texts(table: &toml::Table, prefix: &str, texts: &mut Texts) {
+    for (name, value) in table {
+        let key = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+        match value {
+            toml::Value::String(text) if !text.is_empty() => {
+                texts.insert(key, Text::Plain(text.clone()));
             }
-            toml::Value::Table(sub) if !sub.is_empty() && sub.keys().all(|k| FORMS.contains(&k.as_str())) => {
-                let forms: HashMap<String, String> = sub
+            toml::Value::Table(subtable)
+                if !subtable.is_empty()
+                    && subtable.keys().all(|form| NUMBER_FORMS.contains(&form.as_str())) =>
+            {
+                let forms: HashMap<String, String> = subtable
                     .iter()
-                    .filter_map(|(k, v)| {
-                        v.as_str().filter(|s| !s.is_empty()).map(|s| (k.clone(), s.to_string()))
+                    .filter_map(|(form, form_value)| {
+                        form_value
+                            .as_str()
+                            .filter(|form_text| !form_text.is_empty())
+                            .map(|form_text| (form.clone(), form_text.to_string()))
                     })
                     .collect();
                 if !forms.is_empty() {
-                    out.insert(key, Text::Forms(forms));
+                    texts.insert(key, Text::Forms(forms));
                 }
             }
-            toml::Value::Table(sub) => walk(sub, &key, out),
+            toml::Value::Table(subtable) => collect_texts(subtable, &key, texts),
             _ => {}
         }
     }
 }
 
-/// The number form `n` takes in a language (CLDR's rules, for the languages likely here).
-pub(crate) fn form(code: &str, n: u64) -> &'static str {
-    let (n10, n100) = (n % 10, n % 100);
+/// The name of the form that a text takes with this number, in the language `code`. The rules are Unicode's
+/// (CLDR), for the languages that are most likely here. Others are treated as English.
+pub(crate) fn number_form(code: &str, number: u64) -> &'static str {
+    let (last_digit, last_two_digits) = (number % 10, number % 100);
     match code {
         "ja" | "zh" | "ko" | "th" | "vi" | "id" => "other",
         "fr" | "pt" => {
-            if n <= 1 {
+            if number <= 1 {
                 "one"
             } else {
                 "other"
             }
         }
-        "pl" => match n {
+        "pl" => match number {
             1 => "one",
-            _ if (2..=4).contains(&n10) && !(12..=14).contains(&n100) => "few",
+            _ if (2..=4).contains(&last_digit) && !(12..=14).contains(&last_two_digits) => "few",
             _ => "many",
         },
         "ru" | "uk" => match () {
-            _ if n10 == 1 && n100 != 11 => "one",
-            _ if (2..=4).contains(&n10) && !(12..=14).contains(&n100) => "few",
+            _ if last_digit == 1 && last_two_digits != 11 => "one",
+            _ if (2..=4).contains(&last_digit) && !(12..=14).contains(&last_two_digits) => "few",
             _ => "many",
         },
-        "cs" | "sk" => match n {
+        "cs" | "sk" => match number {
             1 => "one",
             2..=4 => "few",
             _ => "other",
         },
-        "ro" => match n {
+        "ro" => match number {
             1 => "one",
-            _ if n == 0 || (1..=19).contains(&n100) => "few",
+            _ if number == 0 || (1..=19).contains(&last_two_digits) => "few",
             _ => "other",
         },
         _ => {
-            if n == 1 {
+            if number == 1 {
                 "one"
             } else {
                 "other"
@@ -166,97 +195,121 @@ pub(crate) fn form(code: &str, n: u64) -> &'static str {
     }
 }
 
-fn pick(text: &Text, code: &str, n: Option<u64>) -> String {
+fn text_for_number(text: &Text, code: &str, number: Option<u64>) -> String {
     match text {
-        Text::One(s) => s.clone(),
-        Text::Forms(f) => {
-            let want = form(code, n.unwrap_or(0));
-            f.get(want).or_else(|| f.get("other")).or_else(|| f.values().next()).cloned().unwrap_or_default()
+        Text::Plain(only_text) => only_text.clone(),
+        Text::Forms(forms) => {
+            let form_name = number_form(code, number.unwrap_or(0));
+            forms
+                .get(form_name)
+                .or_else(|| forms.get("other"))
+                .or_else(|| forms.values().next())
+                .cloned()
+                .unwrap_or_default()
         }
     }
 }
 
-/// Fills `{name}` with its value.
-pub(crate) fn fill(mut s: String, args: &[(&str, &dyn Display)]) -> String {
-    for (k, v) in args {
-        let mark = format!("{{{k}}}");
-        if s.contains(&mark) {
-            s = s.replace(&mark, &v.to_string());
-        }
+/// Puts the values in `args` in place of the `{name}`s in the text. A `{name}` that is in a value, such as in
+/// the name of a file, stays as it is.
+pub(crate) fn fill_in(text: &str, args: &[(&str, &dyn Display)]) -> String {
+    let mut filled_text = String::new();
+    let mut unread = text;
+    while let Some(start) = unread.find('{') {
+        let (before, from_brace) = unread.split_at(start);
+        filled_text.push_str(before);
+        let arg = from_brace.find('}').and_then(|end| {
+            let (_, value) = args.iter().find(|(name, _)| *name == &from_brace[1..end])?;
+            Some((value, end + 1))
+        });
+        let length = match arg {
+            Some((value, length)) => {
+                filled_text.push_str(&value.to_string());
+                length
+            }
+            None => {
+                filled_text.push('{');
+                1
+            }
+        };
+        unread = &from_brace[length..];
     }
-    s
+    filled_text + unread
 }
 
-/// A number written with a point, with the system's decimal mark (its locale's `LC_NUMERIC`:
-/// 2,4 in Swedish), else the language file's.
-pub fn decimal(s: String) -> String {
+/// Takes a number as text, "2.4", and gives it with the decimal mark of the system's locale: "2,4" in
+/// Swedish. If the locale has none, the mark in the language file is used.
+pub fn decimal(number_text: String) -> String {
     let mark = system_decimal_mark().unwrap_or_else(|| text("format.decimal_mark", None, &[]));
-    if mark == "." { s } else { s.replace('.', &mark) }
+    if mark == "." { number_text } else { number_text.replace('.', &mark) }
 }
 
-/// The system locale's decimal mark (None: no locale set up, or it gives none).
+/// The decimal mark of the system's locale. None if the locale doesn't say, and always None in tests.
 fn system_decimal_mark() -> Option<String> {
-    static MARK: OnceLock<Option<String>> = OnceLock::new();
-    MARK.get_or_init(|| {
-        if IS_TEST {
-            return None;
-        }
-        // SAFETY: the answer is read at once, and nothing changes the locale after the start.
-        unsafe {
-            let p = libc::nl_langinfo(libc::RADIXCHAR);
-            if p.is_null() {
+    static DECIMAL_MARK: OnceLock<Option<String>> = OnceLock::new();
+    DECIMAL_MARK
+        .get_or_init(|| {
+            if IS_TEST {
                 return None;
             }
-            let s = std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned();
-            (!s.is_empty()).then_some(s)
-        }
-    })
-    .clone()
+            // SAFETY: the answer is read at once, and nothing changes the locale after the start.
+            unsafe {
+                let mark_pointer = libc::nl_langinfo(libc::RADIXCHAR);
+                if mark_pointer.is_null() {
+                    return None;
+                }
+                let mark = std::ffi::CStr::from_ptr(mark_pointer).to_string_lossy().into_owned();
+                (!mark.is_empty()).then_some(mark)
+            }
+        })
+        .clone()
 }
 
-/// The language's code ("sv", "en"): the one texts are shown in.
+/// The code of the language in use, such as "sv" or "en". (There may be no texts in it: they are then shown
+/// in English.)
 pub fn code() -> &'static str {
-    &lang().code
+    &chosen_language().code
 }
 
-/// The text for `key` (see `t!`); `n`: the number its form follows (`tn!`).
-pub fn text(key: &str, n: Option<u64>, args: &[(&str, &dyn Display)]) -> String {
-    let l = lang();
-    let s = match (l.texts.get(key), l.english.get(key)) {
-        (Some(t), _) => pick(t, &l.code, n),
-        (None, Some(t)) => pick(t, "en", n),
+/// The text for `key`, with the values in `args` filled in. If there is a `number`, it decides the form of
+/// the text, and is filled in as `{count}`. Programs use this through their macros `t!` and `tn!`.
+pub fn text(key: &str, number: Option<u64>, args: &[(&str, &dyn Display)]) -> String {
+    let language = chosen_language();
+    let shown_text = match (language.texts.get(key), language.english.get(key)) {
+        (Some(found_text), _) => text_for_number(found_text, &language.code, number),
+        (None, Some(english_text)) => text_for_number(english_text, "en", number),
         (None, None) => {
             glib::g_warning!(app().command, "no text for the key {key}");
             key.to_string()
         }
     };
-    if !s.contains('{') {
-        return s;
+    if !shown_text.contains('{') {
+        return shown_text;
     }
-    let mut all = args.to_vec();
-    if let Some(n) = &n {
-        all.insert(0, ("count", n));
+    let mut all_args = args.to_vec();
+    if let Some(number) = &number {
+        all_args.insert(0, ("count", number));
     }
-    // (A program's own may be about another app.)
+    // (A value that the caller gives for one of these counts first: the text may be about another program.)
     for (name, value) in [("app", &app().name), ("command", &app().command)] {
-        if !args.iter().any(|(k, _)| *k == name) {
-            all.insert(0, (name, value));
+        if !args.iter().any(|(arg_name, _)| *arg_name == name) {
+            all_args.insert(0, (name, value));
         }
     }
-    fill(s, &all)
+    fill_in(&shown_text, &all_args)
 }
 
-/// "1.5 MB".
+/// The size of a file, such as "1.5 MB".
 pub fn file_size(bytes: u64) -> String {
     let mut size = bytes as f64;
     let units = ["B", "kB", "MB", "GB", "TB"];
-    let mut unit = 0;
-    while size >= 999.5 && unit < units.len() - 1 {
+    let mut unit_index = 0;
+    while size >= 999.5 && unit_index < units.len() - 1 {
         size /= 1000.0;
-        unit += 1;
+        unit_index += 1;
     }
-    let decimals = usize::from(unit > 0 && size < 9.95);
-    format!("{} {}", decimal(format!("{size:.decimals$}")), units[unit])
+    let decimals = usize::from(unit_index > 0 && size < 9.95);
+    format!("{} {}", decimal(format!("{size:.decimals$}")), units[unit_index])
 }
 
 macro_rules! t {
@@ -280,8 +333,8 @@ mod tests {
                 languages: BUILT_IN,
                 language: || None,
             },
-            code: &[&format!("{}/src", env!("CARGO_MANIFEST_DIR"))],
-            keys_made: &["format."],
+            code_folders: &[&format!("{}/src", env!("CARGO_MANIFEST_DIR"))],
+            key_starts: &["format."],
             other_keys: vec![],
         };
         checks.run();
@@ -295,12 +348,34 @@ mod tests {
     }
 
     #[test]
+    fn the_first_language_with_texts_is_used() {
+        let code_for = |variables: &[&str]| {
+            system_code(variables.iter().map(|value| value.to_string()), |code| ["en", "sv"].contains(&code))
+        };
+        assert_eq!(code_for(&["nb:sv", "de_DE.UTF-8"]).unwrap(), "sv");
+        assert_eq!(code_for(&["", "sv_SE.UTF-8"]).unwrap(), "sv");
+        assert_eq!(code_for(&["nb:C:sv"]).unwrap(), "en");
+        assert_eq!(code_for(&["nb:da", "sv"]).unwrap(), "nb");
+        assert_eq!(code_for(&[""]), None);
+    }
+
+    #[test]
+    fn a_name_in_braces_in_a_value_stays() {
+        let args: &[(&str, &dyn Display)] = &[("from", &"{to}.jpg"), ("to", &"b")];
+        assert_eq!(fill_in("{from} -> {to} {other} {", args), "{to}.jpg -> b {other} {");
+    }
+
+    #[test]
     fn a_programs_texts_go_over_those_here() {
         let languages = &[("en", "[files]\nsame_file = \"own\"\n[viewer]\nnext = \"Next\"\n")];
         let app = App { command: "x", name: "X", old_commands: &[], languages, language: || None };
         let texts = built_in(&app, "en");
-        let is = |key: &str, text: &str| texts[key] == Text::One(text.into());
-        assert!(is("files.same_file", "own") && is("viewer.next", "Next") && is("backup.daily", "daily"));
+        let has_text = |key: &str, text: &str| texts[key] == Text::Plain(text.into());
+        assert!(
+            has_text("files.same_file", "own")
+                && has_text("viewer.next", "Next")
+                && has_text("backup.daily", "daily")
+        );
     }
 
     #[test]
@@ -311,17 +386,17 @@ mod tests {
 
     #[test]
     fn forms_fill_and_fall_back() {
-        let t = parse(
+        let texts = parse(
             "[count]\npictures = { one = \"{count} picture\", other = \"{count} pictures\" }\nx = \"\"\n",
         );
-        assert!(!t.contains_key("count.x"));
-        let p = &t["count.pictures"];
-        assert_eq!(fill(pick(p, "en", Some(1)), &[("count", &1)]), "1 picture");
-        assert_eq!(fill(pick(p, "pl", Some(3)), &[("count", &3)]), "3 pictures"); // no "few": other
-        assert_eq!(form("pl", 22), "few");
-        assert_eq!(form("pl", 12), "many");
-        assert_eq!(form("fr", 0), "one");
-        assert_eq!(short("sv_SE.UTF-8"), "sv");
-        assert_eq!(short("C"), "en");
+        assert!(!texts.contains_key("count.x"));
+        let pictures = &texts["count.pictures"];
+        assert_eq!(fill_in(&text_for_number(pictures, "en", Some(1)), &[("count", &1)]), "1 picture");
+        assert_eq!(fill_in(&text_for_number(pictures, "pl", Some(3)), &[("count", &3)]), "3 pictures"); // no "few": other
+        assert_eq!(number_form("pl", 22), "few");
+        assert_eq!(number_form("pl", 12), "many");
+        assert_eq!(number_form("fr", 0), "one");
+        assert_eq!(language_code("sv_SE.UTF-8"), "sv");
+        assert_eq!(language_code("C"), "en");
     }
 }

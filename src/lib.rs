@@ -10,7 +10,7 @@
 //! - [`settings`]: the user's settings file
 //! - `testing`: helpers for tests (with the feature `testing`)
 //!
-//! A program says who it is with [`start`], first of all.
+//! Before it uses anything here, a program calls [`start`] to say which program it is.
 
 use std::sync::OnceLock;
 
@@ -25,26 +25,31 @@ pub mod testing;
 pub mod watch;
 pub mod writer;
 
-/// The program that uses this.
+/// What this library needs to know about the program that uses it.
 pub struct App {
-    /// Its command, "apertiph": also the name of its folders, of its hidden files and in the log.
+    /// The command that starts it, such as "apertiph". Its folders, its hidden files and its messages in the
+    /// log have this name too.
     pub command: &'static str,
     /// Its name as the user reads it, "Apertiph".
     pub name: &'static str,
-    /// What it was called before: hidden files with these names are its own too.
+    /// The commands it had before, if it has changed its name. Left-over hidden files with these names are
+    /// removed as if they were its own.
     pub old_commands: &'static [&'static str],
-    /// Its texts: (code, language file). English is there, and has them all.
+    /// Its texts: for each language the code, such as "sv", and what is in the language file. English must be
+    /// there, and have every text.
     pub languages: &'static [(&'static str, &'static str)],
-    /// The language the user chose in the program, if any; else the system's is used. It can't ask for a text
-    /// itself: it is called when the first one is looked up.
+    /// Gives the language that the user has chosen in the program, if any. If none, the system's is used.
+    /// This function must not look up a text itself: it is called while the first text is looked up, and
+    /// would wait for ever.
     pub language: fn() -> Option<String>,
 }
 
 static APP: OnceLock<&App> = OnceLock::new();
 
-/// Says which program this is, and takes the system's locale, for the names of months and the decimal mark. (GTK
-/// does that too when it starts; a command may run without it.) To be called first of all, before there are other
-/// threads. The first call counts. A program's tests call it too, in what they all use: `testutil`, say.
+/// Says which program this is, and makes it use the system's locale: that decides the names of months and the
+/// decimal mark. (GTK does the same when it starts, but a command may run without GTK.) Call this before
+/// anything else, and before other threads are started. Only the first call has an effect. A program's tests
+/// must call it too, for example in a helper that all of them use.
 pub fn start(app: &'static App) {
     APP.get_or_init(|| {
         if !IS_TEST {
@@ -56,7 +61,7 @@ pub fn start(app: &'static App) {
 }
 
 pub(crate) fn app() -> &'static App {
-    // (The tests here have no program.)
+    // (The tests of this library belong to no program, so they get one here.)
     #[cfg(test)]
     start(&App {
         command: "tiph",
@@ -68,5 +73,6 @@ pub(crate) fn app() -> &'static App {
     APP.get().expect("tiph::start is called first of all")
 }
 
-/// Whether tests run this, its own or a program's. Texts are then English, and waits are short.
+/// Whether this is built for tests, the library's own or a program's. Texts are then in English, and some
+/// waits are shorter.
 const IS_TEST: bool = cfg!(any(test, feature = "testing"));

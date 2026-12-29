@@ -1,4 +1,5 @@
-//! The library: one SQLite file, whose tables a newer program changes and an older one leaves alone.
+//! Opens the library, one SQLite file. A newer version of the program brings the tables of an older file up
+//! to date. An older version doesn't open a file from a newer one.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -7,37 +8,38 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::backup;
 
-/// A program's tables.
+/// The tables in a program's library, and how to make them. Its functions open the library and its backups.
 pub struct Tables {
-    /// Their version, from 1 on. SQLite's `user_version` says which one a file has.
+    /// The version of the tables that this program uses, 1 or higher. Each file says in SQLite's
+    /// `user_version` which version it has.
     pub version: i64,
-    /// Takes them from one version (0: none yet) to a later one, in a transaction that is open already. The number
-    /// in the file isn't its business.
+    /// Changes the tables from one version to a later one. Version 0 is a file without tables. The caller has
+    /// begun the transaction, commits it, and writes the new version in the file.
     pub upgrade: fn(&Connection, from: i64, to: i64) -> rusqlite::Result<()>,
 }
 
-/// Which program a library file is from.
+/// How the version of the tables in a library file compares with the one that this program uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Age {
-    /// It has no tables yet.
+pub enum SchemaAge {
+    /// The file has no tables yet.
     New,
     Old,
     Current,
-    /// This one doesn't know what is in it.
+    /// A newer version of the program has changed the tables. This one doesn't know all that is in them.
     FromNewer,
 }
 
-fn version(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
 impl Tables {
-    pub fn age(&self, conn: &Connection) -> rusqlite::Result<Age> {
-        Ok(match version(conn)? {
-            ..1 => Age::New,
-            v if v < self.version => Age::Old,
-            v if v == self.version => Age::Current,
-            _ => Age::FromNewer,
+    pub fn schema_age(&self, conn: &Connection) -> rusqlite::Result<SchemaAge> {
+        Ok(match schema_version(conn)? {
+            ..1 => SchemaAge::New,
+            file_version if file_version < self.version => SchemaAge::Old,
+            file_version if file_version == self.version => SchemaAge::Current,
+            _ => SchemaAge::FromNewer,
         })
     }
 
@@ -46,33 +48,36 @@ impl Tables {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        // (SQLite would make a new one, and all marks would seem to be gone.)
+        // (If the file is gone but has backups, SQLite would make a new, empty library, and everything that
+        // the user has done would seem to be lost.)
         if backup::is_gone(path) {
-            return Err(backup::as_damage(t!("backup.gone")));
+            return Err(backup::damage_error(t!("backup.gone")));
         }
         let conn = Connection::open(path)?;
-        conn.busy_timeout(WAIT_FOR_LOCK)?;
-        // What this program doesn't know it would leave out, or spoil.
-        if self.age(&conn)? == Age::FromNewer {
-            let code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA);
-            return Err(rusqlite::Error::SqliteFailure(code, Some(t!("library.newer"))));
+        conn.busy_timeout(MAX_LOCK_WAIT)?;
+        // A newer program may have added things to the file that this one would overlook or damage.
+        if self.schema_age(&conn)? == SchemaAge::FromNewer {
+            let error_code = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA);
+            return Err(rusqlite::Error::SqliteFailure(error_code, Some(t!("library.newer"))));
         }
-        let start = Instant::now();
-        // (A file that is new, or just gone back to: SQLite doesn't wait by itself for others here.)
+        let wait_start = Instant::now();
+        // (Another connection may be using the file. SQLite doesn't wait for it by itself when the journal
+        // mode is set, so try until it works.)
         while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
             let is_busy = e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy);
-            if !is_busy || start.elapsed() > WAIT_FOR_LOCK {
+            if !is_busy || wait_start.elapsed() > MAX_LOCK_WAIT {
                 return Err(e);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        // Whatever goes wrong with the change of its tables, there is the library as it was.
-        self.bring_up_to_date(&conn, || self.keep_before_upgrade(path))?;
+        // A backup is made before the tables are changed, in case that goes wrong.
+        self.bring_up_to_date(&conn, || self.back_up_before_upgrade(path))?;
         Ok(conn)
     }
 
-    /// The library for the window: only for reading, which never waits (see [`crate::writer::Writer`]).
+    /// Opens the library only for reading, as the window does. Reading doesn't wait for those who write. The
+    /// window writes with a [`Writer`](crate::writer::Writer).
     pub fn open_to_read(&self, path: &Path) -> rusqlite::Result<Connection> {
         let conn = self.open(path)?;
         conn.pragma_update(None, "query_only", "ON")?;
@@ -87,80 +92,91 @@ impl Tables {
         Ok(conn)
     }
 
-    /// Makes the tables a new file needs, and brings an older one up to date: all of it, or nothing. First
-    /// `keep` is called for an older one, while nobody else can change it. (Another program may do the same at
-    /// the same time: the version counts that is there once it's this one's turn.)
+    /// Makes the tables in a new file, or brings those of an older file up to date. Either all of it is done,
+    /// or nothing. For an older file `back_up` is called first, while no other connection can change the
+    /// file. (Another program may be doing the same just now. So the version is read again once this one has
+    /// the right to write.)
     pub(crate) fn bring_up_to_date(
         &self,
         conn: &Connection,
-        keep: impl FnOnce() -> rusqlite::Result<()>,
+        back_up: impl FnOnce() -> rusqlite::Result<()>,
     ) -> rusqlite::Result<()> {
-        if version(conn)? >= self.version {
+        if schema_version(conn)? >= self.version {
             return Ok(());
         }
-        // The other one may take its time, with a large library; it isn't a reason to fail.
+        // (If another program is upgrading a large library, that takes a while. Wait for it.)
         conn.busy_timeout(Duration::from_secs(60))?;
-        let tx = begin(conn)?;
-        let from = version(&tx)?.max(0);
-        if from < self.version {
-            if from > 0 {
-                keep()?;
+        let transaction = begin_transaction(conn)?;
+        let from_version = schema_version(&transaction)?.max(0);
+        if from_version < self.version {
+            if from_version > 0 {
+                back_up()?;
             }
-            self.upgrade_to(&tx, from, self.version)?;
-            tx.commit()?;
+            self.upgrade_to(&transaction, from_version, self.version)?;
+            transaction.commit()?;
         } else {
-            drop(tx);
+            drop(transaction);
         }
-        conn.busy_timeout(WAIT_FOR_LOCK)
+        conn.busy_timeout(MAX_LOCK_WAIT)
     }
 
-    /// The steps from one version to another, in a transaction of the caller's. (For tests: an older library.)
-    pub fn upgrade_to(&self, tx: &Connection, from: i64, to: i64) -> rusqlite::Result<()> {
-        (self.upgrade)(tx, from, to)?;
-        tx.pragma_update(None, "user_version", to)
+    /// Brings the tables from one version to another, and writes the new version in the file. The caller has
+    /// begun the transaction, and commits it. (Public so that tests can make an older library.)
+    pub fn upgrade_to(
+        &self,
+        transaction: &Connection,
+        from_version: i64,
+        to_version: i64,
+    ) -> rusqlite::Result<()> {
+        (self.upgrade)(transaction, from_version, to_version)?;
+        transaction.pragma_update(None, "user_version", to_version)
     }
 }
 
-/// How long to wait for another connection that is writing.
-const WAIT_FOR_LOCK: Duration = Duration::from_secs(5);
+/// The longest wait for another connection that is writing.
+const MAX_LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// Starts a change of several steps. It waits its turn if another connection is writing: a
-/// transaction that only asks for the lock at its first write, after reading, fails at once then.
-pub fn begin(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+/// Starts a change of several steps, all of which are made or none. If another connection is writing, this
+/// waits for it. (An ordinary transaction asks for the right to write only at its first write. If it has read
+/// something before that, and another connection is writing, it fails at once instead of waiting.)
+pub fn begin_transaction(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
 }
 
-/// Now, in seconds as the library's dates are.
+/// The time now, in seconds since 1970, as dates are written in the library.
 pub fn now() -> i64 {
-    seconds(SystemTime::now())
+    unix_secs(SystemTime::now())
 }
 
-fn seconds(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+fn unix_secs(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since_epoch| since_epoch.as_secs() as i64)
 }
 
-/// When the file came to this computer: its creation time on disk (a copy or a download is new
-/// then), else its date; never later than now.
-pub fn arrived_of(meta: &std::fs::Metadata) -> i64 {
-    let created = meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-    created.map_or_else(|| mtime_of(meta), |d| d.as_secs() as i64).min(now())
+/// When the file came to this computer, in seconds since 1970: when it was created on this disk (a copy or a
+/// download is created when it arrives), or if the disk doesn't say, when it was last changed. Never later
+/// than now.
+pub fn arrival_secs(meta: &std::fs::Metadata) -> i64 {
+    let created = meta.created().ok().and_then(|created_time| created_time.duration_since(UNIX_EPOCH).ok());
+    created.map_or_else(|| mtime_of(meta), |since_epoch| since_epoch.as_secs() as i64).min(now())
 }
 
-/// The file's date.
+/// When the file was last changed, in seconds since 1970; 0 if the disk doesn't say.
 pub fn mtime_of(meta: &std::fs::Metadata) -> i64 {
-    meta.modified().map_or(0, seconds)
+    meta.modified().map_or(0, unix_secs)
 }
 
-/// The tables of the tests here: an album has a name, and since version 2 a note.
+/// The tables that this library's tests use: an album has a name, and since version 2 also a note.
 #[cfg(test)]
 pub(crate) const TEST_TABLES: Tables = Tables {
     version: 2,
-    upgrade: |tx, from, to| {
+    upgrade: |transaction, from_version, to_version| {
         let steps = [
             "CREATE TABLE albums (name TEXT NOT NULL UNIQUE)",
             "ALTER TABLE albums ADD COLUMN note TEXT NOT NULL DEFAULT 'none'",
         ];
-        steps[from as usize..to as usize].iter().try_for_each(|step| tx.execute_batch(step))
+        steps[from_version as usize..to_version as usize]
+            .iter()
+            .try_for_each(|upgrade_sql| transaction.execute_batch(upgrade_sql))
     },
 };
 
@@ -175,21 +191,27 @@ mod tests {
         conn.execute_batch("INSERT INTO albums VALUES ('Trip')").unwrap();
     }
 
-    fn note(conn: &Connection) -> String {
-        conn.query_row("SELECT note FROM albums WHERE name = 'Trip'", [], |r| r.get(0)).unwrap()
+    fn note_of_trip(conn: &Connection) -> String {
+        conn.query_row("SELECT note FROM albums WHERE name = 'Trip'", [], |row| row.get(0)).unwrap()
     }
 
     #[test]
     fn an_older_library_is_kept_and_brought_up_to_date() {
-        let d = TempDir::new("library-old");
-        let db = d.path().join("library.db");
+        let temp_dir = TempDir::new("library-old");
+        let db = temp_dir.path().join("library.db");
         old_library(&db);
         let conn = TEST_TABLES.open(&db).unwrap();
-        assert_eq!((note(&conn).as_str(), TEST_TABLES.age(&conn).unwrap()), ("none", Age::Current));
-        let kept = backup::list(&db);
-        assert_eq!(kept.iter().map(|b| b.why).collect::<Vec<_>>(), [backup::Why::BeforeUpgrade]);
-        let kept = Connection::open(&kept[0].path).unwrap();
-        assert_eq!(TEST_TABLES.age(&kept).unwrap(), Age::Old);
+        assert_eq!(
+            (note_of_trip(&conn).as_str(), TEST_TABLES.schema_age(&conn).unwrap()),
+            ("none", SchemaAge::Current)
+        );
+        let backups = backup::list(&db);
+        assert_eq!(
+            backups.iter().map(|made_backup| made_backup.why).collect::<Vec<_>>(),
+            [backup::Why::BeforeUpgrade]
+        );
+        let backup_conn = Connection::open(&backups[0].path).unwrap();
+        assert_eq!(TEST_TABLES.schema_age(&backup_conn).unwrap(), SchemaAge::Old);
         drop(TEST_TABLES.open(&db).unwrap());
         assert_eq!(backup::list(&db).len(), 1, "once");
     }
@@ -197,27 +219,29 @@ mod tests {
     /// Nothing of an upgrade that fails is in the library, and the copy from before is there.
     #[test]
     fn an_upgrade_that_fails_changes_nothing() {
-        let d = TempDir::new("library-fails");
-        let db = d.path().join("library.db");
+        let temp_dir = TempDir::new("library-fails");
+        let db = temp_dir.path().join("library.db");
         old_library(&db);
         let broken = Tables {
             version: 2,
-            upgrade: |tx, _, _| tx.execute_batch("DELETE FROM albums; INSERT INTO nowhere VALUES (1)"),
+            upgrade: |transaction, _, _| {
+                transaction.execute_batch("DELETE FROM albums; INSERT INTO nowhere VALUES (1)")
+            },
         };
         assert!(broken.open(&db).is_err());
         assert_eq!(backup::list(&db).len(), 1);
-        assert_eq!(note(&TEST_TABLES.open(&db).unwrap()), "none");
+        assert_eq!(note_of_trip(&TEST_TABLES.open(&db).unwrap()), "none");
     }
 
     /// Several start at once with an old library: one brings it up to date, and all can use it.
     #[test]
     fn several_open_an_older_library_at_once() {
-        let d = TempDir::new("library-at-once");
-        let db = d.path().join("library.db");
+        let temp_dir = TempDir::new("library-at-once");
+        let db = temp_dir.path().join("library.db");
         old_library(&db);
-        std::thread::scope(|s| {
+        std::thread::scope(|scope| {
             for _ in 0..8 {
-                s.spawn(|| assert_eq!(note(&TEST_TABLES.open(&db).unwrap()), "none"));
+                scope.spawn(|| assert_eq!(note_of_trip(&TEST_TABLES.open(&db).unwrap()), "none"));
             }
         });
         assert_eq!(backup::list(&db).len(), 1);
@@ -225,8 +249,8 @@ mod tests {
 
     #[test]
     fn a_library_from_a_newer_program_is_left_alone() {
-        let d = TempDir::new("library-newer");
-        let db = d.path().join("library.db");
+        let temp_dir = TempDir::new("library-newer");
+        let db = temp_dir.path().join("library.db");
         Connection::open(&db).unwrap().execute_batch("PRAGMA user_version = 3").unwrap();
         let before = std::fs::read(&db).unwrap();
         let error = TEST_TABLES.open(&db).unwrap_err().to_string();
@@ -236,8 +260,8 @@ mod tests {
 
     #[test]
     fn one_to_read_cant_write() {
-        let d = TempDir::new("library-read");
-        let conn = TEST_TABLES.open_to_read(&d.path().join("new/library.db")).unwrap();
+        let temp_dir = TempDir::new("library-read");
+        let conn = TEST_TABLES.open_to_read(&temp_dir.path().join("new/library.db")).unwrap();
         assert!(conn.execute_batch("INSERT INTO albums (name) VALUES ('One')").is_err());
         TEST_TABLES
             .open_in_memory()

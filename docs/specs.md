@@ -3,8 +3,8 @@
 - **Language:** Rust, edition 2024, 1.92 or later (glib needs it).
 - **System:** Linux, or a Mac. What each does in its own way is in `src/fsx/linux.rs` and `src/fsx/mac.rs`. No GTK, no
   screen.
-- **Memory:** the texts of one language, and English. While a backup is compared with an earlier one
-  of the same size, both are in memory.
+- **Memory:** it holds the texts of the user's language and of English. While a new backup is compared with an
+  earlier one of the same size, both are in memory.
 
 ## Dependencies
 
@@ -17,14 +17,15 @@
 | `async-channel` | answers from the writer's thread | MIT or Apache-2.0 |
 | `thiserror`, `libc` | errors, system calls | MIT or Apache-2.0 |
 
-`rusqlite`'s and `toml`'s types are in the interface: a program needs the same versions of them as this library.
+Some functions take or give types from `rusqlite` and `toml`. So a program must use the same versions of these two
+as this library.
 
 ## Tests
 
 `cargo test`. They write only to folders of their own in the system's temp folder and `/dev/shm`, and take a few
-seconds. Those for a full disk run in a process of their own with a limit on file sizes.
+seconds. The tests of a full disk run in processes of their own, with a limit on file sizes.
 
 ## Versions
 
-Each version that a program uses has a tag, `v0.1.0`. The number in the middle goes up when a program has to
-change something to use it.
+Each version that a program uses has a tag, such as `v0.1.0`. The number in the middle goes up when programs must
+change something to use the new version.

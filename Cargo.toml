@@ -1,6 +1,6 @@
 [package]
 name = "tiph"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -9,8 +9,8 @@ repository = "https://github.com/ostropunk/tiph"
 publish = false
 
 [features]
-# For the tests of the programs too: texts in English, short waits, and the helpers in `testing`.
-# Never in a program itself.
+# For the programs' tests: texts are in English, waits are short, and the helpers in `testing` are there.
+# Never turn it on in a program that users run.
 testing = []
 
 [dependencies]
