@@ -7,16 +7,29 @@
 //! original beside its copy), never one too few.
 
 use std::collections::BTreeSet;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// What each system has a way of its own for:
+/// - `rename_no_replace`: a [`NewName`].
+/// - `UNSUPPORTED`: the errors that say that a file system can't do something at all.
+/// - `sync`: all of a file onto the disk.
+/// - `forget_in_memory`: has a file read from the disk again, not from the system's memory, if that can be asked for.
+/// - `is_running`: whether there is a process with this number.
+/// - `attribute_names` (each ends with a zero byte), `attribute`, `set_attribute`: the extended attributes of an open
+///   file. `is_copied`: whether one goes with a copy.
+#[cfg_attr(target_os = "linux", path = "fsx/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "fsx/mac.rs")]
+mod system;
+
+pub use system::sync;
 
 /// The file's name, as text ("" for none).
 pub fn name_of(path: &Path) -> String {
@@ -108,7 +121,7 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<Moved> {
 /// The ways to move a file without copying it. (Not `NEW_NAME`: those say nothing of a first name that
 /// couldn't be removed, and the last removes the file without comparing its copy.)
 const RENAME: [fn(&Path, &Path) -> io::Result<Moved>; 2] = [
-    |from, to| rename_no_replace(from, to).map(|()| Moved::Whole),
+    |from, to| system::rename_no_replace(from, to).map(|()| Moved::Whole),
     |from, to| {
         fs::hard_link(from, to)?;
         Ok(fs::remove_file(from).map_or_else(Moved::OriginalStays, |()| Moved::Whole))
@@ -128,11 +141,10 @@ fn remove_proved(file: &Path, kept: &Path) -> io::Result<()> {
     if same_file(&before, &copy.metadata()?) {
         return Err(io::Error::other(t!("files.same_file")));
     }
-    copy.sync_all()?;
+    sync(&copy)?;
     sync_folder_of(kept)?;
     // What is compared is read from the disk again, not from memory.
-    // SAFETY: only advice about a file that is open.
-    unsafe { libc::posix_fadvise(copy.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    system::forget_in_memory(&copy);
     if !same_contents(file, kept)? || !unchanged(&before, &fs::metadata(file)?) {
         return Err(io::Error::other(t!("files.not_the_same", name = name_of(file))));
     }
@@ -250,7 +262,7 @@ fn replace(path: &Path, bytes: &[u8], mode: Option<u32>, read: Option<&Metadata>
         }
     }
     part.file.write_all(bytes)?;
-    part.file.sync_all()?;
+    sync(&part.file)?;
     if let Some(read) = read
         && !fs::metadata(path).is_ok_and(|now| unchanged(read, &now))
     {
@@ -322,7 +334,7 @@ fn remove_if_left_over_at(path: &Path, now: i64) {
     // (Not its date: a copy is given that of the original. And another process with that number only
     // puts it off.)
     let is_old = meta.ctime() < now - KEEP_PART_SECS;
-    let is_in_use = Path::new("/proc").join(process.to_string()).exists();
+    let is_in_use = system::is_running(process);
     if is_ours && is_old && !is_in_use {
         let _ = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
     }
@@ -375,7 +387,7 @@ impl Part {
 
     /// Onto the disk, then its real name, if nothing has that.
     fn becomes_new(mut self, to: &Path) -> io::Result<()> {
-        self.file.sync_all()?;
+        sync(&self.file)?;
         rename_new(&self.path, to)?;
         self.placed = true;
         let _ = sync_folder_of(to); // (whoever removes the original does this again, and checks)
@@ -397,7 +409,7 @@ type NewName = fn(from: &Path, to: &Path) -> io::Result<()>;
 
 /// The best first. Some file systems (network and FUSE ones) can't do the first, or neither of the
 /// first two.
-const NEW_NAME: [NewName; 4] = [rename_no_replace, rename_folder, link_then_remove, copy_then_remove];
+const NEW_NAME: [NewName; 4] = [system::rename_no_replace, rename_folder, link_then_remove, copy_then_remove];
 
 /// Renames `from` to `to`, unless something has that name.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
@@ -419,20 +431,7 @@ fn first_that_works(ways: &[NewName], from: &Path, to: &Path) -> io::Result<()> 
 
 /// Whether the file system can't do that at all. (EPERM: what `link` says where there are no links.)
 fn is_unsupported(e: &io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM | libc::EMLINK)
-    )
-}
-
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
-    let (cf, ct) = (c(from)?, c(to)?);
-    // SAFETY: two strings that end with a zero byte and live through the call.
-    let done = unsafe {
-        libc::renameat2(libc::AT_FDCWD, cf.as_ptr(), libc::AT_FDCWD, ct.as_ptr(), libc::RENAME_NOREPLACE)
-    };
-    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    e.raw_os_error().is_some_and(|n| system::UNSUPPORTED.contains(&n))
 }
 
 /// For a folder, which can't be linked or copied over. (A folder only ever takes the place of an empty one.)
@@ -466,7 +465,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
         if let Ok(modified) = meta.modified() {
             let _ = new.set_times(fs::FileTimes::new().set_modified(modified));
         }
-        new.sync_all()
+        sync(&new)
     })();
     match written {
         Ok(()) => {
@@ -488,38 +487,31 @@ fn is_at(file: &File, path: &Path) -> bool {
 /// The names in the folder of `path`, onto the disk.
 fn sync_folder_of(path: &Path) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    match File::open(dir)?.sync_all() {
+    match sync(&File::open(dir)?) {
         // A file system without this for folders.
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)) => Ok(()),
+        Err(e) if is_unsupported(&e) && e.raw_os_error() != Some(libc::EPERM) => Ok(()),
         r => r,
     }
 }
 
-/// Copies the extended attributes the user and programs put on a file (`user.*`: tags, where a
-/// download came from), as far as the other disk has room for them.
+/// Copies the extended attributes the user and programs put on a file (tags, where a download came from), as far
+/// as the other disk has room for them.
 fn copy_attributes(from: &File, to: &File) {
-    /// Asks for a size, then reads that much: what both calls below want.
-    fn read(call: impl Fn(*mut libc::c_void, usize) -> isize) -> Option<Vec<u8>> {
-        let size = usize::try_from(call(std::ptr::null_mut(), 0)).ok()?;
-        let mut data = vec![0u8; size];
-        let got = usize::try_from(call(data.as_mut_ptr().cast(), size)).ok()?;
-        data.truncate(got);
-        Some(data)
-    }
-    let (from, to) = (from.as_raw_fd(), to.as_raw_fd());
-    // SAFETY: the files are open, and `read` gives a buffer of the size it says.
-    let Some(names) = read(|p, n| unsafe { libc::flistxattr(from, p.cast(), n) }) else { return };
+    let Some(names) = system::attribute_names(from) else { return };
     for name in names.split_inclusive(|b| *b == 0).filter_map(|n| CStr::from_bytes_with_nul(n).ok()) {
-        if !name.to_bytes().starts_with(b"user.") {
-            continue;
-        }
-        // SAFETY: as above; the name ends with a zero byte, and the value is as long as it says.
-        unsafe {
-            if let Some(v) = read(|p, n| libc::fgetxattr(from, name.as_ptr(), p, n)) {
-                libc::fsetxattr(to, name.as_ptr(), v.as_ptr().cast(), v.len(), 0);
-            }
+        if let Some(value) = system::attribute(from, name).filter(|_| system::is_copied(name)) {
+            system::set_attribute(to, name, &value);
         }
     }
+}
+
+/// Asks for a size, then reads that much: how the calls for attributes work.
+fn read_sized(call: impl Fn(*mut libc::c_void, usize) -> isize) -> Option<Vec<u8>> {
+    let size = usize::try_from(call(std::ptr::null_mut(), 0)).ok()?;
+    let mut data = vec![0u8; size];
+    let got = usize::try_from(call(data.as_mut_ptr().cast(), size)).ok()?;
+    data.truncate(got);
+    Some(data)
 }
 
 #[cfg(test)]
@@ -672,7 +664,7 @@ mod tests {
         File::options().write(true).open(&a).unwrap().set_modified(date).unwrap();
         // (Before it is write-protected, or it can't be set.)
         let tagged =
-            set_attribute(&a, "user.xdg.tags", b"boat") && set_attribute(other.path(), "user.x", b"1");
+            set_attribute(&a, c"user.xdg.tags", b"boat") && set_attribute(other.path(), c"user.x", b"1");
         if !tagged {
             eprintln!("no extended attributes here: not checked");
         }
@@ -684,7 +676,7 @@ mod tests {
         assert_eq!(meta.modified().unwrap(), date);
         assert_eq!(meta.permissions().mode() & 0o777, 0o440);
         if tagged {
-            assert_eq!(attribute(&b, "user.xdg.tags").as_deref(), Some(&b"boat"[..]));
+            assert_eq!(attribute(&b, c"user.xdg.tags").as_deref(), Some(&b"boat"[..]));
         }
         assert_eq!(names(other.path()), ["a.jpg"], "no part left");
     }
@@ -894,11 +886,12 @@ mod tests {
         let d = TempDir::new("fsx-attributes");
         let p = d.path().join("x.txt");
         fs::write(&p, "old").unwrap();
-        if !set_attribute(&p, "user.xdg.tags", b"boat") {
+        if !set_attribute(&p, c"user.xdg.tags", b"boat") {
             return;
         }
         write_atomic(&p, b"new").unwrap();
-        assert_eq!(attribute(&p, "user.xdg.tags").as_deref(), Some(&b"boat"[..]));
+        let kept = attribute(&p, c"user.xdg.tags");
+        assert_eq!(kept.as_deref(), Some(&b"boat"[..]));
     }
 
     /// Contents made from a file that was moved away, or changed, in the meantime aren't written.
@@ -919,18 +912,18 @@ mod tests {
     }
 
     /// False where the file system has no extended attributes.
-    fn set_attribute(path: &Path, name: &str, value: &[u8]) -> bool {
-        let (p, n) = (CString::new(path.as_os_str().as_bytes()).unwrap(), CString::new(name).unwrap());
-        // SAFETY: strings that end with a zero byte, and a value as long as it says.
-        unsafe { libc::setxattr(p.as_ptr(), n.as_ptr(), value.as_ptr().cast(), value.len(), 0) == 0 }
+    fn set_attribute(path: &Path, name: &CStr, value: &[u8]) -> bool {
+        system::set_attribute(&File::open(path).unwrap(), name, value)
     }
 
-    fn attribute(path: &Path, name: &str) -> Option<Vec<u8>> {
-        let (p, n) = (CString::new(path.as_os_str().as_bytes()).unwrap(), CString::new(name).unwrap());
-        let mut v = vec![0u8; 100];
-        // SAFETY: as above.
-        let got = unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), v.as_mut_ptr().cast(), v.len()) };
-        v.truncate(usize::try_from(got).ok()?);
-        Some(v)
+    fn attribute(path: &Path, name: &CStr) -> Option<Vec<u8>> {
+        system::attribute(&File::open(path).unwrap(), name)
+    }
+
+    #[test]
+    fn a_process_is_running_or_not() {
+        assert!(system::is_running(std::process::id()));
+        // (More than any system gives out.)
+        assert!(!system::is_running(i32::MAX as u32));
     }
 }

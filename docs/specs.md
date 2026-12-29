@@ -1,7 +1,8 @@
 # Specs
 
 - **Language:** Rust, edition 2024, 1.92 or later (glib needs it).
-- **System:** Linux. (`fsx` uses `renameat2` and `/proc`.) No GTK, no screen.
+- **System:** Linux, or a Mac. What each does in its own way is in `src/fsx/linux.rs` and `src/fsx/mac.rs`. No GTK, no
+  screen.
 - **Memory:** the texts of one language, and English. While a backup is compared with an earlier one
   of the same size, both are in memory.
 

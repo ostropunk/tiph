@@ -2,7 +2,7 @@
 
 What [Apertiph](https://github.com/ostropunk/apertiph), a picture viewer, and
 [Digistiph](https://github.com/ostropunk/digistiph), a sample browser, have in common under the window. A Rust
-library for Linux, named after the ending they share.
+library for Linux and Mac, named after the ending they share.
 
 It is made for those two programs: it changes when they need it to, and isn't on crates.io. You are free to use
 it, or parts of it, in yours.

@@ -352,7 +352,7 @@ fn finish(copy: Connection, at: &Path) -> Result<(), Error> {
     copy.pragma_update(None, "journal_mode", "DELETE")?;
     check(&copy)?;
     drop(copy);
-    Ok(File::open(at)?.sync_all()?)
+    Ok(crate::fsx::sync(&File::open(at)?)?)
 }
 
 /// SQLite's own check of the whole file.
@@ -406,7 +406,7 @@ fn set_aside(library: &Path) -> Result<PathBuf, Error> {
             Ok(mut from) => {
                 let mut copy = new_private_file(&to)?;
                 io::copy(&mut from, &mut copy)?;
-                copy.sync_all()?;
+                crate::fsx::sync(&copy)?;
             }
             Err(e) if ending == "-wal" && e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -509,7 +509,7 @@ impl Tables {
                 done => break done.map(|()| to)?,
             }
         };
-        File::open(folder(library))?.sync_all()?;
+        crate::fsx::sync(&File::open(folder(library))?)?;
         let mut old = superfluous(list(library), &made);
         old.retain(|b| b.path != to && !b.is_from_before_a_late_restore());
         if !old.is_empty() {
@@ -598,7 +598,7 @@ impl Tables {
             }
             std::fs::rename(&part, library)?;
             if let Some(dir) = library.parent() {
-                File::open(dir)?.sync_all()?;
+                crate::fsx::sync(&File::open(dir)?)?;
             }
             Ok(Replaced { by, kept, is_new_file: true })
         })();
