@@ -1,0 +1,34 @@
+# English: the texts of what the programs have in common, by key. {app} is the program's name and {command} its
+# command; the other {name}s are filled in by the code. How languages work: README.md, "Texts".
+
+[backup]
+before_upgrade = "couldn't keep a copy of the library before bringing it up to date: {error}"
+daily = "daily"
+damaged = "the library file is damaged: {error}"
+emptied = "The library is empty now"
+for_restore = "before going back to another"
+for_upgrade = "before an upgrade"
+gone = "the library file is gone, but there are backups of it: `{command} backups` lists them"
+newer = "“{name}” was made by a newer {app}"
+no_such = "No backup is called “{name}”: `{command} backups` lists them"
+none = "No backups yet: one is made a day, when something has changed"
+none_good = "There is no good backup"
+not_a_library = "it isn't a library"
+restored = "The library is as it was at {time}"
+restored_and_kept = "{done}. The one before is kept: {path}"
+
+[error]
+not_a_file = "“{name}” isn't a file"
+
+[files]
+changed_meanwhile = "it was moved or changed meanwhile"
+not_the_same = "“{name}” and its copy aren't the same"
+relative_link = "“{name}” is a link that would lead nowhere from there: it stays where it is"
+same_file = "it is the same file"
+there_already = "“{name}” is there already"
+
+[format]
+decimal_mark = "."
+
+[library]
+newer = "it was changed by a newer {app}, and this one doesn't know all that is in it. Update {app}"

@@ -1,0 +1,33 @@
+# Svenska. Nycklarna är de i en.toml.
+
+[backup]
+before_upgrade = "kunde inte spara en kopia av biblioteket innan det uppdaterades: {error}"
+daily = "daglig"
+damaged = "biblioteksfilen är skadad: {error}"
+emptied = "Biblioteket är tomt nu"
+for_restore = "före byte till en annan"
+for_upgrade = "före en uppgradering"
+gone = "biblioteksfilen är borta, men det finns säkerhetskopior av den: `{command} backups` listar dem"
+newer = "”{name}” gjordes av en nyare {app}"
+no_such = "Ingen säkerhetskopia heter ”{name}”: `{command} backups` listar dem"
+none = "Inga säkerhetskopior än: en görs om dagen, när något har ändrats"
+none_good = "Det finns ingen hel säkerhetskopia"
+not_a_library = "det är inget bibliotek"
+restored = "Biblioteket är som det var {time}"
+restored_and_kept = "{done}. Det förra är sparat: {path}"
+
+[error]
+not_a_file = "”{name}” är ingen fil"
+
+[files]
+changed_meanwhile = "den flyttades eller ändrades under tiden"
+not_the_same = "”{name}” och dess kopia är inte lika"
+relative_link = "”{name}” är en länk som inte skulle leda någonstans därifrån: den är kvar där den är"
+same_file = "det är samma fil"
+there_already = "”{name}” finns redan där"
+
+[format]
+decimal_mark = ","
+
+[library]
+newer = "det har ändrats av en nyare {app}, och den här känner inte till allt i det. Uppdatera {app}"

@@ -1,0 +1,23 @@
+[package]
+name = "tiph"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "What Apertiph and Digistiph have in common under the window: languages, a library with backups, careful file handling"
+repository = "https://github.com/ostropunk/tiph"
+publish = false
+
+[features]
+# For the tests of the programs too: texts in English, short waits, and the helpers in `testing`.
+# Never in a program itself.
+testing = []
+
+[dependencies]
+async-channel = "2"
+glib = "0.22"
+libc = "0.2"
+notify = "9"
+rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+thiserror = "2"
+toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
