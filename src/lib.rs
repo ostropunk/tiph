@@ -13,6 +13,7 @@
 //! Before it uses anything here, a program calls [`start`] to say which program it is.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[macro_use]
 pub mod lang;
@@ -53,11 +54,30 @@ static APP: OnceLock<&App> = OnceLock::new();
 pub fn start(app: &'static App) {
     APP.get_or_init(|| {
         if !IS_TEST {
-            // SAFETY: a plain call; see above about threads.
-            unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+            use_system_locale();
         }
         app
     });
+}
+
+/// Whether the system's way of writing numbers is in use. False if its locale isn't installed.
+pub(crate) static HAS_NUMBER_LOCALE: AtomicBool = AtomicBool::new(false);
+
+/// Makes the program use the system's locale. If a part of it isn't installed, such as the one for dates, the others
+/// are used all the same: one call for all of them would change nothing then.
+fn use_system_locale() {
+    let use_part = |part| {
+        // SAFETY: a plain call. It is made before there are other threads: see `start`.
+        let result = unsafe { libc::setlocale(part, c"".as_ptr()) };
+        !result.is_null()
+    };
+    let has_all = use_part(libc::LC_ALL);
+    if !has_all {
+        for part in [libc::LC_CTYPE, libc::LC_COLLATE, libc::LC_MESSAGES, libc::LC_MONETARY, libc::LC_TIME] {
+            use_part(part);
+        }
+    }
+    HAS_NUMBER_LOCALE.store(has_all || use_part(libc::LC_NUMERIC), Ordering::Relaxed);
 }
 
 pub(crate) fn app() -> &'static App {

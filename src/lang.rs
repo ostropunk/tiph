@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use crate::{App, IS_TEST, app};
 
@@ -244,12 +245,12 @@ pub fn decimal(number_text: String) -> String {
     if mark == "." { number_text } else { number_text.replace('.', &mark) }
 }
 
-/// The decimal mark of the system's locale. None if the locale doesn't say, and always None in tests.
+/// The decimal mark of the system's locale. None if that isn't installed or doesn't say, and always None in tests.
 fn system_decimal_mark() -> Option<String> {
     static DECIMAL_MARK: OnceLock<Option<String>> = OnceLock::new();
     DECIMAL_MARK
         .get_or_init(|| {
-            if IS_TEST {
+            if IS_TEST || !crate::HAS_NUMBER_LOCALE.load(Ordering::Relaxed) {
                 return None;
             }
             // SAFETY: the answer is read at once, and nothing changes the locale after the start.

@@ -303,6 +303,7 @@ mod tests {
         fs::create_dir(&disk).unwrap();
         watch_disk(&mut watcher);
         assert_eq!(*watcher.away(), [disk.clone()].into());
+        assert!(is_away(&temp_dir.path().join("nowhere")));
         assert!(!watcher.is_one_back());
         fs::remove_dir(&disk).unwrap();
         fs::rename(&unplugged, &disk).unwrap();

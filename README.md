@@ -29,10 +29,10 @@ it, or parts of it, in yours.
 
 ```toml
 [dependencies]
-tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.0" }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.1" }
 
 [dev-dependencies]
-tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.0", features = ["testing"] }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.1", features = ["testing"] }
 ```
 
 At the very beginning of `main`, say which program it is. `start` also makes the program use the system's locale. If
