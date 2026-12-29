@@ -22,6 +22,8 @@ it, or parts of it, in yours.
 - **`watch`**: tells when something changes in the user's folders, and knows which of them are missing, for example
   because their disk is unplugged.
 - **`settings`**: changes one setting in a TOML file and leaves the others alone.
+- **`updates`**: finds out whether there is a newer version of the program at GitHub, for copies that no package
+  manager keeps up to date. It asks at most once a day, and installs nothing.
 - **`testing`**: helpers for tests, and a check of a program's texts against its code, and one that
   refuses vague names. Only with the feature `testing`.
 
@@ -29,10 +31,10 @@ it, or parts of it, in yours.
 
 ```toml
 [dependencies]
-tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.1" }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.3.0" }
 
 [dev-dependencies]
-tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.2.1", features = ["testing"] }
+tiph = { git = "https://github.com/ostropunk/tiph", tag = "v0.3.0", features = ["testing"] }
 ```
 
 At the very beginning of `main`, say which program it is. `start` also makes the program use the system's locale. If

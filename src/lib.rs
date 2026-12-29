@@ -8,6 +8,7 @@
 //! - [`writer`]: writes to it, off the window's thread
 //! - [`watch`]: the folders whose contents are in it
 //! - [`settings`]: the user's settings file
+//! - [`updates`]: whether there is a newer version at GitHub
 //! - `testing`: helpers for tests (with the feature `testing`)
 //!
 //! Before it uses anything here, a program calls [`start`] to say which program it is.
@@ -23,6 +24,7 @@ pub mod library;
 pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod updates;
 pub mod watch;
 pub mod writer;
 

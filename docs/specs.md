@@ -16,6 +16,7 @@
 | `toml` | language files, settings | MIT or Apache-2.0 |
 | `async-channel` | answers from the writer's thread | MIT or Apache-2.0 |
 | `thiserror`, `libc` | errors, system calls | MIT or Apache-2.0 |
+| `semver`, `serde_json` | version numbers, and what GitHub says about them | MIT or Apache-2.0 |
 
 Some functions take or give types from `rusqlite` and `toml`. So a program must use the same versions of these two
 as this library.

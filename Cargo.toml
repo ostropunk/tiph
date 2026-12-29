@@ -1,6 +1,6 @@
 [package]
 name = "tiph"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -19,5 +19,7 @@ glib = "0.22"
 libc = "0.2"
 notify = "9"
 rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+semver = "1"
+serde_json = "1"
 thiserror = "2"
 toml = { version = "0.9", default-features = false, features = ["parse", "display", "serde", "std"] }
