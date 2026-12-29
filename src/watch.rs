@@ -273,6 +273,8 @@ mod tests {
         let mut watcher = FolderWatcher::start(move |folders| drop(change_sender.send(folders)));
         watcher.set_watched([path_to(".root")].into(), [path_to("elsewhere/mine")].into());
         assert!(watcher.away().is_empty());
+        // (A Mac may also tell of what was changed just before the watching began.)
+        receive_folders(&change_receiver);
         for unwatched_file in [".root/sub/.hidden/b", ".root/.b", "elsewhere/other"] {
             fs::write(path_to(unwatched_file), "b").unwrap();
         }
