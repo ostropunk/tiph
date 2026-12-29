@@ -27,7 +27,8 @@ impl Releases {
     /// `asks_now`; otherwise, this is what GitHub said last time. It may take 20 seconds: call it on another thread
     /// than the window's.
     ///
-    /// A test version, such as "0.2.0-test.1", is only for those who have a test version already.
+    /// A test version, such as "0.2.0-test.1", or one marked as a pre-release at GitHub, is only for those whose own
+    /// version has such a number.
     pub fn newer_version(&self, own_version: &str, asks_now: bool) -> Result<Option<Version>, String> {
         let now = crate::library::now();
         self.newer_version_at(now, &state_file(), own_version, asks_now, fetch)
@@ -50,17 +51,23 @@ impl Releases {
         // (A file that can't be read is only a memory of what GitHub said: it is made anew.)
         let state = settings::read(state_file).unwrap_or_default();
         let last_asked = state.get("asked").and_then(toml::Value::as_integer);
+        let takes_test_versions = !own_version.pre.is_empty();
+        // (An answer for a test version may be another test version.)
+        let is_same_kind =
+            state.get("for-test-version").and_then(toml::Value::as_bool) == Some(takes_test_versions);
         // (If the clock has been turned back, the last time may be in the future.)
         let is_recent = last_asked
             .is_some_and(|asked| (0..TIME_BETWEEN_QUESTIONS.as_secs() as i64).contains(&(now - asked)));
         let newest = if is_recent && !asks_now {
-            state.get("newest").and_then(|value| value.as_str()).and_then(|text| Version::parse(text).ok())
+            let newest = state.get("newest").filter(|_| is_same_kind);
+            newest.and_then(|value| value.as_str()).and_then(|text| Version::parse(text).ok())
         } else {
             // The time is saved first, so that a question without an answer isn't repeated at once either.
             save_state(state_file, |state| drop(state.insert("asked".into(), now.into())))?;
             let address = format!("https://api.github.com/repos/{}/releases?per_page=30", self.repository);
-            let newest = self.newest_in(&fetch(&address)?, !own_version.pre.is_empty())?;
+            let newest = self.newest_in(&fetch(&address)?, takes_test_versions)?;
             save_state(state_file, |state| {
+                state.insert("for-test-version".into(), takes_test_versions.into());
                 match &newest {
                     Some(version) => state.insert("newest".into(), version.to_string().into()),
                     None => state.remove("newest"),
@@ -80,10 +87,12 @@ impl Releases {
             files.filter_map(|file| file["name"].as_str()).any(|name| name.ends_with(self.file_ending))
         };
         let versions = releases.iter().filter(|release| release["draft"] != true && has_file(release));
-        Ok(versions
-            .filter_map(|release| Version::parse(release["tag_name"].as_str()?.strip_prefix('v')?).ok())
-            .filter(|version| takes_test_versions || version.pre.is_empty())
-            .max())
+        let versions = versions.filter_map(|release| {
+            let version = Version::parse(release["tag_name"].as_str()?.strip_prefix('v')?).ok()?;
+            let is_test_version = !version.pre.is_empty() || release["prerelease"] == true;
+            (takes_test_versions || !is_test_version).then_some(version)
+        });
+        Ok(versions.max())
     }
 }
 
@@ -151,6 +160,10 @@ mod tests {
         assert_eq!(newest(false).to_string(), "0.10.0");
         assert_eq!(newest(true).to_string(), "0.13.0-test.10");
         assert_eq!(RELEASES.page(&newest(false)), "https://github.com/someone/program/releases/tag/v0.10.0");
+        let marked =
+            br#"[{ "tag_name": "v0.2.0", "prerelease": true, "assets": [{ "name": "a-mac.zip" }] }]"#;
+        assert_eq!(RELEASES.newest_in(marked, false), Ok(None));
+        assert_eq!(RELEASES.newest_in(marked, true).unwrap().unwrap().to_string(), "0.2.0");
         assert_eq!(RELEASES.newest_in(b"[]", true), Ok(None));
         assert!(RELEASES.newest_in(b"{\"message\": \"Not Found\"}", true).is_err());
         assert!(RELEASES.newest_in(b"<html>", true).is_err());
@@ -181,6 +194,12 @@ mod tests {
         // Without an answer, it isn't asked again until the day after, and what it said before still counts.
         assert_eq!(ask(start + 2 * DAY, "0.1.0", false, ""), (true, Err("no network".into())));
         assert_eq!(ask(start + 2 * DAY + 60, "0.1.0", false, "v0.4.0"), (false, found("0.3.0")));
+        // An answer for a test version isn't for those who have left the test versions.
+        assert_eq!(
+            ask(start + 5 * DAY, "0.4.0-test.1", false, "v0.5.0-test.1"),
+            (true, found("0.5.0-test.1"))
+        );
+        assert_eq!(ask(start + 5 * DAY + 1, "0.4.0", false, ""), (false, Ok(None)));
         // The clock was wrong and has been turned back.
         assert_eq!(ask(start, "0.1.0", false, "v0.4.0"), (true, found("0.4.0")));
         std::fs::write(&state_file, "asked = [").unwrap();
