@@ -76,7 +76,7 @@ fn vague_names(code: &str) -> Vec<String> {
         let is_used_from_elsewhere =
             before.ends_with('.') && !before.ends_with("..") || before.ends_with("::");
         // In `tn!("…", count, all = total)`, `all` is the text's own name for it.
-        let is_in_text = after.starts_with(" = ") && before.ends_with(", ");
+        let is_in_text = after.starts_with(" = ") && before.trim_end().ends_with(',');
         // `Sampler::all()` and `ChannelMode::ALL` are always written with the type.
         let is_of_type = word == "ALL" || (word == "all" && before.ends_with("fn "));
         if word != "Some"
@@ -119,5 +119,12 @@ mod tests {
         let code =
             "f(r\"C:\\\"); let gone = br##\"a \"# done\"##; let kept = 1; var(\"\\\" said\"); let made = 2;";
         assert_eq!(vague_names(code), ["gone", "kept", "made"]);
+    }
+
+    #[test]
+    fn a_texts_own_names_are_left_out() {
+        assert!(vague_names("tn!(\"a\", count, all = total)").is_empty());
+        let code = "t!(\n    \"a\",\n    what = item_name,\n    nr = number,\n); done = true;";
+        assert_eq!(vague_names(code), ["done"]);
     }
 }
