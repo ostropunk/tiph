@@ -64,7 +64,9 @@ impl Checks<'_> {
                 // (The program may have its own words for a text of this library. Its code doesn't ask for
                 // that text, but the library does.)
                 if *file != BUILT_IN[0].1 {
-                    used.extend(parse(BUILT_IN[0].1).into_keys());
+                    let library_texts = parse(BUILT_IN[0].1);
+                    mistakes.extend(unfilled_names(&texts, &library_texts));
+                    used.extend(library_texts.into_keys());
                 }
                 let is_used = |key: &String| {
                     used.contains(key) || self.key_starts.iter().any(|start| key.starts_with(start))
@@ -104,6 +106,22 @@ fn differences(code: &str, texts: &Texts, english: &Texts) -> Vec<String> {
                 |number| !forms.contains_key(number_form(code, number)) && !forms.contains_key("other");
             if let Some(number) = [0, 1, 2, 5, 22].into_iter().find(|n| lacks(*n)) {
                 mistakes.push(format!("{code}: {key} lacks {}", number_form(code, number)));
+            }
+        }
+    }
+    mistakes
+}
+
+/// The `{name}`s in the program's own words for a text of this library that the library doesn't fill in. (It is
+/// no fault to leave one out, and all texts can have the program's name and command.)
+fn unfilled_names(own_texts: &Texts, library_texts: &Texts) -> Vec<String> {
+    let mut mistakes = vec![];
+    for (key, own_text) in own_texts {
+        let Some(library_text) = library_texts.get(key) else { continue };
+        let filled_in = placeholders(library_text);
+        for name in placeholders(own_text) {
+            if !filled_in.contains(&name) && !["app", "command"].contains(&name.as_str()) {
+                mistakes.push(format!("en: {key} has {{{name}}}, which isn't filled in"));
             }
         }
     }
@@ -230,7 +248,7 @@ mod tests {
             languages: &[
                 (
                     "en",
-                    "[a]\nused = \"{n} x\"\nleft = \"y\"\nmade_1 = \"z\"\nmany = { one = \"1\", other = \"2\" }\n[files]\nsame_file = \"mine\"",
+                    "[a]\nused = \"{n} x\"\nleft = \"y\"\nmade_1 = \"z\"\nmany = { one = \"1\", other = \"2\" }\n[files]\nsame_file = \"mine {app} {old}\"",
                 ),
                 ("pl", "[a]\nused = \"{m} x\"\nmore = \"y\"\nmany = { one = \"1\" }"),
                 ("sv", "[a"),
@@ -253,10 +271,11 @@ mod tests {
             "pl: a.more isn't in English",
             "pl: a.many lacks",
             "sv.toml doesn't read",
+            "en: files.same_file has {old}, which isn't filled in",
         ] {
             assert_eq!(mistakes.matches(expected).count(), 1, "{expected}: {mistakes}");
         }
-        assert_eq!(checks.find_mistakes().len(), 8, "{mistakes}");
+        assert_eq!(checks.find_mistakes().len(), 9, "{mistakes}");
     }
 
     #[test]

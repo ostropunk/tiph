@@ -17,4 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: brew install glib pkgconf
       - run: rustup update stable && rustup default stable
+      # A disk in memory, for the tests of moving to another disk.
+      - run: diskutil erasevolume APFS TestDisk "$(hdiutil attach -nomount ram://262144 | tr -d '[:space:]')"
       - run: cargo test
+        env:
+          TIPH_TEST_DISK: /Volumes/TestDisk

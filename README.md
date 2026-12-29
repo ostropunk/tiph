@@ -51,6 +51,9 @@ static APP: tiph::App = tiph::App {
 tiph::start(&APP);
 ```
 
+On a Mac, a program that is started from the Finder isn't told the user's language. It has to set the variable `LANG`
+itself, before `start`.
+
 Then describe the tables in your library. `upgrade` changes them from one version to a later one; version 0 is an
 empty file:
 

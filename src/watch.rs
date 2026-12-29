@@ -118,6 +118,8 @@ impl FolderWatcher {
     /// It isn't called when a disk is plugged in. So ask [`is_one_back`](FolderWatcher::is_one_back) every
     /// [`FOLDER_CHECK_INTERVAL`], and if one is back, call `set_watched` again.
     pub fn start(on_change: impl Fn(Vec<PathBuf>) + Send + 'static) -> FolderWatcher {
+        #[cfg(target_os = "macos")]
+        raise_open_file_limit();
         let wanted_paths = Arc::<Mutex<WantedPaths>>::default();
         let shared_wanted_paths = wanted_paths.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -205,6 +207,21 @@ impl FolderWatcher {
     /// `set_watched` again.
     pub fn is_one_back(&self) -> bool {
         self.away.iter().any(|folder| !is_away(folder))
+    }
+}
+
+/// A Mac lets a program that is started from the Finder have 256 files open, and `notify` watches one folder for
+/// every twelve of them: about 21 folders. Programs may raise the limit themselves.
+#[cfg(target_os = "macos")]
+fn raise_open_file_limit() {
+    const WANTED_FILES: libc::rlim_t = 10_240; // (the most that macOS takes)
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the calls only write to and read `limit`.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < WANTED_FILES {
+            limit.rlim_cur = WANTED_FILES.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
     }
 }
 

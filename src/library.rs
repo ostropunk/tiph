@@ -155,6 +155,9 @@ fn unix_secs(time: SystemTime) -> i64 {
 /// When the file came to this computer, in seconds since 1970: when it was created on this disk (a copy or a
 /// download is created when it arrives), or if the disk doesn't say, when it was last changed. Never later
 /// than now.
+///
+/// On a Mac, a program that gives a file an older date of change moves the date of creation back too. So a copy
+/// that kept its date seems to have come when it was last changed.
 pub fn arrival_secs(meta: &std::fs::Metadata) -> i64 {
     let created = meta.created().ok().and_then(|created_time| created_time.duration_since(UNIX_EPOCH).ok());
     created.map_or_else(|| mtime_of(meta), |since_epoch| since_epoch.as_secs() as i64).min(now())

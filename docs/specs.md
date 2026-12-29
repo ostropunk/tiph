@@ -22,8 +22,9 @@ as this library.
 
 ## Tests
 
-`cargo test`. They write only to folders of their own in the system's temp folder and `/dev/shm`, and take a few
-seconds. The tests of a full disk run in processes of their own, with a limit on file sizes.
+`cargo test`. They write only to folders of their own in the system's temp folder and in `/dev/shm`, and take a few
+seconds. If there is no `/dev/shm`, as on a Mac, `TIPH_TEST_DISK` can name a folder on another disk; else the tests of
+moving to another disk are skipped. The tests of a full disk run in processes of their own, with a limit on file sizes.
 
 ## Versions
 

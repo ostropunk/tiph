@@ -15,7 +15,7 @@ none = "No backups yet: one is made each day that something has changed"
 none_good = "There is no good backup"
 not_a_library = "it isn't a library"
 restored = "The library is as it was at {time}"
-restored_and_kept = "{result}. The one before is kept: {path}"
+restored_and_kept = "{done}. The one before is kept: {path}"
 
 [error]
 not_a_file = "“{name}” isn't a file"

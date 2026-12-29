@@ -20,15 +20,18 @@ impl TempDir {
         TempDir(path)
     }
 
-    /// Makes a folder on another disk than the one with the system's temp folder. It is in `/dev/shm`, a disk
-    /// that is kept in memory. None if the computer doesn't have that, or if both are the same disk.
+    /// Makes a folder on another disk than the one with the system's temp folder. It is in the
+    /// folder that `TIPH_TEST_DISK` names, or else in `/dev/shm`, which Linux keeps in memory. None if there is no
+    /// `/dev/shm`, or if both are the same disk: then the test is skipped.
     pub fn on_another_disk(name: &str) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        let memory_disk = Path::new("/dev/shm");
+        let chosen_folder = std::env::var_os("TIPH_TEST_DISK");
+        let memory_disk = chosen_folder.as_deref().map_or(Path::new("/dev/shm"), Path::new);
         let disk_number = |path: &Path| std::fs::metadata(path).map(|meta| meta.dev()).ok();
         if disk_number(memory_disk).is_none()
             || disk_number(memory_disk) == disk_number(&std::env::temp_dir())
         {
+            assert!(chosen_folder.is_none(), "TIPH_TEST_DISK isn't another disk");
             eprintln!("no second disk here: skipped");
             return None;
         }

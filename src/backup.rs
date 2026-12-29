@@ -344,15 +344,19 @@ pub fn copy_library(from: &Path, to: &Path) -> Result<(), Error> {
     let copy = || copy_to_new_file(&Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?, to);
     match copy() {
         Err(e) if e.is_damage() => {
-            crate::fsx::copy_new(from, to)?;
-            let newest_changes = path_with_suffix(from, "-wal");
-            if newest_changes.exists()
-                && let Err(e) = crate::fsx::copy_new(&newest_changes, &path_with_suffix(to, "-wal"))
-            {
-                let _ = std::fs::remove_file(to);
-                return Err(e.into());
+            // (The newest changes first: if the computer stops in between, there is no copy that looks whole but
+            // lacks them.)
+            let (newest_changes, changes_copy) =
+                (path_with_suffix(from, "-wal"), path_with_suffix(to, "-wal"));
+            let has_changes = newest_changes.exists();
+            if has_changes {
+                crate::fsx::copy_new(&newest_changes, &changes_copy)?;
             }
-            Ok(())
+            let result = crate::fsx::copy_new(from, to);
+            if has_changes && result.is_err() {
+                let _ = std::fs::remove_file(changes_copy);
+            }
+            Ok(result?)
         }
         result => result,
     }
@@ -427,7 +431,7 @@ impl Replaced {
         };
         match &self.previous_library {
             Some(previous_library) => {
-                t!("backup.restored_and_kept", result = result, path = previous_library.display())
+                t!("backup.restored_and_kept", done = result, path = previous_library.display())
             }
             None => result,
         }

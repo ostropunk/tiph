@@ -14,7 +14,7 @@ none = "Inga säkerhetskopior än: en görs om dagen, när något har ändrats"
 none_good = "Det finns ingen hel säkerhetskopia"
 not_a_library = "det är inget bibliotek"
 restored = "Biblioteket är som det var {time}"
-restored_and_kept = "{result}. Det förra är sparat: {path}"
+restored_and_kept = "{done}. Det förra är sparat: {path}"
 
 [error]
 not_a_file = "”{name}” är ingen fil"

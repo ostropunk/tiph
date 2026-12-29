@@ -31,8 +31,8 @@ fn without_texts(code: &str) -> String {
         rest = &rest[i..];
         let length = if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
-        } else if plain.ends_with("r#") {
-            rest[1..].find("\"#").map_or(rest.len(), |end| end + 3)
+        } else if let Some(end_mark) = raw_text_end(&plain).filter(|_| rest.starts_with('"')) {
+            rest[1..].find(&end_mark).map_or(rest.len(), |end| 1 + end + end_mark.len())
         } else if let Some(after_quote) = rest.strip_prefix('"') {
             let mut is_escaped = false;
             let is_end = |c: char| {
@@ -50,6 +50,16 @@ fn without_texts(code: &str) -> String {
         rest = &rest[length..];
     }
     plain + rest
+}
+
+/// What ends the raw text that begins after `before`: `"#` for one that begins with `r#"`. None if what begins there
+/// isn't a raw text.
+fn raw_text_end(before: &str) -> Option<String> {
+    let without_hashes = before.trim_end_matches('#');
+    let before_r = without_hashes.strip_suffix('r')?;
+    let before_prefix = before_r.strip_suffix('b').unwrap_or(before_r);
+    let is_part_of_name = before_prefix.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    (!is_part_of_name).then(|| format!("\"{}", &before[without_hashes.len()..]))
 }
 
 /// The vague words that the code uses as names: of functions, fields, variants, parameters or variables.
@@ -102,5 +112,12 @@ mod tests {
         "##;
         let expected = ["tell", "what", "held", "Done", "thing", "things", "one", "one", "gone"];
         assert_eq!(vague_names(code), expected);
+    }
+
+    #[test]
+    fn raw_texts_are_left_out() {
+        let code =
+            "f(r\"C:\\\"); let gone = br##\"a \"# done\"##; let kept = 1; var(\"\\\" said\"); let made = 2;";
+        assert_eq!(vague_names(code), ["gone", "kept", "made"]);
     }
 }

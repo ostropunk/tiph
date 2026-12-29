@@ -31,7 +31,8 @@ pub fn sync(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
-pub fn forget_in_memory(file: &File) {
+/// Makes the system forget what it has of the file in memory, so that it is read from the disk.
+pub fn avoid_memory(file: &File) {
     // SAFETY: the file is open, and this is only advice.
     unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
 }

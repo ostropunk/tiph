@@ -32,8 +32,12 @@ pub fn sync(file: &File) -> io::Result<()> {
     }
 }
 
-/// (A Mac can't be asked for that. But its `sync` waits until the disk itself has the file.)
-pub fn forget_in_memory(_: &File) {}
+/// Asks the system to read the file from the disk when it is read through `file`. (It may still use what it has in
+/// memory already. But `sync`, which comes before this, waits until the disk itself has the file.)
+pub fn avoid_memory(file: &File) {
+    // SAFETY: the file is open, and this only changes how it is read.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
+}
 
 pub fn is_running(process_id: u32) -> bool {
     let Ok(process_id) = libc::pid_t::try_from(process_id) else { return false };

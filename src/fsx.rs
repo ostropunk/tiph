@@ -153,9 +153,9 @@ fn remove_if_proved_same(file: &Path, kept_path: &Path) -> io::Result<()> {
     }
     sync(&kept_file)?;
     sync_folder_of(kept_path)?;
-    // What is compared is read from the disk again, not from memory.
-    system::forget_in_memory(&kept_file);
-    if !same_contents(file, kept_path)? || !is_unchanged(&before, &fs::metadata(file)?) {
+    // What is compared should come from the disk, and not from the system's memory.
+    system::avoid_memory(&kept_file);
+    if !have_same_contents(File::open(file)?, kept_file)? || !is_unchanged(&before, &fs::metadata(file)?) {
         return Err(io::Error::other(t!("files.not_the_same", name = name_of(file))));
     }
     fs::remove_file(file)
@@ -175,7 +175,10 @@ fn is_unchanged(before: &Metadata, now: &Metadata) -> bool {
 
 /// Whether two files hold the same bytes, every one of them compared.
 pub fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
-    let (a, b) = (File::open(a)?, File::open(b)?);
+    have_same_contents(File::open(a)?, File::open(b)?)
+}
+
+fn have_same_contents(a: File, b: File) -> io::Result<bool> {
     if a.metadata()?.len() != b.metadata()?.len() {
         return Ok(false);
     }
